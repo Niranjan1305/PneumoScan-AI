@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+*.pyc
+data/chest_xray/
+models/*.pth
+.DS_Store

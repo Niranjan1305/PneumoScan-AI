@@ -1,0 +1,15 @@
+torch
+torchvision
+timm
+albumentations
+opencv-python
+pydicom
+streamlit
+streamlit-image-comparison
+scikit-learn
+matplotlib
+seaborn
+pandas
+pillow
+
+  
