@@ -23,8 +23,9 @@ def set_seed(seed):
 
 class ValDataset(Dataset):
 
-  def __init__(self, df, img_size=224, crop_margin=0.05, clahe_clip=2.0):
+  def __init__(self, df, data_root=".", img_size=224, crop_margin=0.05, clahe_clip=2.0):
     self.df = df.reset_index(drop=True)
+    self.data_root = data_root
     self.img_size = img_size
     self.crop_margin = crop_margin
     self.clahe_clip = clahe_clip
@@ -34,9 +35,15 @@ class ValDataset(Dataset):
 
   def __getitem__(self, idx):
     row = self.df.iloc[idx]
-    img = cv2.imread(row["filepath"], cv2.IMREAD_GRAYSCALE)
+    rel_path = row["filepath"]
+    full_path = os.path.normpath(os.path.join(self.data_root, rel_path))
+
+    img = cv2.imread(full_path, cv2.IMREAD_GRAYSCALE)
     if img is None:
-      img = np.zeros((self.img_size, self.img_size), dtype=np.uint8)
+      if os.path.exists(rel_path):
+        img = cv2.imread(rel_path, cv2.IMREAD_GRAYSCALE)
+      if img is None:
+        img = np.zeros((self.img_size, self.img_size), dtype=np.uint8)
 
     h, w = img.shape
     top = int(h * self.crop_margin)
@@ -57,7 +64,7 @@ class ValDataset(Dataset):
     return tensor, torch.tensor(row["label"], dtype=torch.long)
 
 
-def tune_thresholds(config_path="configs/densenet121.yaml"):
+def tune_thresholds(config_path="configs/densenet121.yaml", data_root=".", ckpt_dir=None):
   with open(config_path, "r") as f:
     cfg = yaml.safe_load(f)
 
@@ -66,19 +73,28 @@ def tune_thresholds(config_path="configs/densenet121.yaml"):
   print(f"[PneumoScan Threshold Tuning] Using device: {device}")
 
   manifest_path = cfg["dataset"]["manifest_path"]
+  if not os.path.exists(manifest_path):
+    alt_manifest = os.path.join(data_root, manifest_path)
+    if os.path.exists(alt_manifest):
+      manifest_path = alt_manifest
+
   df = pd.read_csv(manifest_path)
   val_df = df[df["split"] == "val"].reset_index(drop=True)
   print(f"[PneumoScan Threshold Tuning] Tuning strictly on validation split: {len(val_df)} samples")
 
   val_ds = ValDataset(
       val_df,
+      data_root=data_root,
       img_size=cfg["dataset"]["img_size"],
       crop_margin=cfg["dataset"]["crop_margin"],
       clahe_clip=cfg["dataset"]["clahe_clip"],
   )
   val_loader = DataLoader(val_ds, batch_size=cfg["training"]["batch_size"], shuffle=False, num_workers=0)
 
-  weights_path = cfg["model"]["weights_path"]
+  if ckpt_dir is not None:
+    weights_path = os.path.join(ckpt_dir, "best_densenet.pth")
+  else:
+    weights_path = cfg["model"].get("weights_path", "models/best_densenet.pth")
   if not os.path.exists(weights_path):
     print(f"[Notice] Custom weights not found at {weights_path}.")
     print("[Notice] Using ImageNet pretrained backbone for dry-run validation tuning.")
@@ -171,5 +187,7 @@ def tune_thresholds(config_path="configs/densenet121.yaml"):
 if __name__ == "__main__":
   parser = argparse.ArgumentParser()
   parser.add_argument("--config", type=str, default="configs/densenet121.yaml")
+  parser.add_argument("--data_root", type=str, default=".")
+  parser.add_argument("--ckpt_dir", type=str, default=None)
   args = parser.parse_args()
-  tune_thresholds(args.config)
+  tune_thresholds(args.config, data_root=args.data_root, ckpt_dir=args.ckpt_dir)

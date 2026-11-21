@@ -3,18 +3,19 @@ from datetime import datetime
 import json
 import os
 import random
-import time
 import cv2
 import numpy as np
 import pandas as pd
-from sklearn.metrics import confusion_matrix, f1_score, precision_score, recall_score, roc_auc_score, roc_curve
+from sklearn.metrics import confusion_matrix, f1_score, precision_score, recall_score, roc_auc_score
 import timm
 import torch
+import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset
+from tqdm import tqdm
 import yaml
 
 
-def set_seed(seed):
+def set_seed(seed=42):
   random.seed(seed)
   np.random.seed(seed)
   torch.manual_seed(seed)
@@ -58,18 +59,106 @@ class TestDataset(Dataset):
     return tensor, torch.tensor(row["label"], dtype=torch.long)
 
 
-def evaluate_test(config_path="configs/densenet121.yaml"):
+def compute_metrics(y_true, y_prob, threshold=0.5):
+  y_pred = (y_prob >= threshold).astype(int)
+  cm = confusion_matrix(y_true, y_pred, labels=[0, 1])
+  tn, fp, fn, tp = cm.ravel()
+
+  has_both = len(np.unique(y_true)) > 1
+  auc = float(roc_auc_score(y_true, y_prob)) if has_both else np.nan
+
+  recall = float(tp / (tp + fn)) if (tp + fn) > 0 else 0.0
+  specificity = float(tn / (tn + fp)) if (tn + fp) > 0 else 0.0
+  precision = float(tp / (tp + fp)) if (tp + fp) > 0 else 0.0
+  f1 = float(2 * precision * recall / (precision + recall)) if (precision + recall) > 0 else 0.0
+
+  return {
+      "recall": recall,
+      "specificity": specificity,
+      "precision": precision,
+      "f1": f1,
+      "auc": auc if not np.isnan(auc) else None,
+      "confusion_matrix": {
+          "true_negatives": int(tn),
+          "false_positives": int(fp),
+          "false_negatives": int(fn),
+          "true_positives": int(tp),
+      },
+  }
+
+
+def patient_level_bootstrap(test_df, y_prob, n_bootstraps=1000, seed=42, threshold=0.5):
+  rng = np.random.RandomState(seed)
+
+  patient_groups = test_df.groupby("patient_id").indices
+  unique_patients = np.array(list(patient_groups.keys()))
+  n_patients = len(unique_patients)
+  y_true_all = test_df["label"].values
+
+  boot_store = {"recall": [], "specificity": [], "precision": [], "f1": [], "auc": []}
+
+  for _ in range(n_bootstraps):
+    sampled_patients = rng.choice(unique_patients, size=n_patients, replace=True)
+    sampled_indices = np.concatenate([patient_groups[pid] for pid in sampled_patients])
+
+    y_true_b = y_true_all[sampled_indices]
+    y_prob_b = y_prob[sampled_indices]
+
+    if len(np.unique(y_true_b)) < 2:
+      continue
+
+    m = compute_metrics(y_true_b, y_prob_b, threshold=threshold)
+    for k in boot_store:
+      if m[k] is not None:
+        boot_store[k].append(m[k])
+
+  ci_results = {}
+  for k in boot_store:
+    vals = np.array(boot_store[k])
+    if len(vals) > 0:
+      ci_results[k] = {
+          "ci_95_lower": float(np.percentile(vals, 2.5)),
+          "ci_95_upper": float(np.percentile(vals, 97.5)),
+          "valid_replicates": len(vals),
+      }
+    else:
+      ci_results[k] = {"ci_95_lower": None, "ci_95_upper": None, "valid_replicates": 0}
+
+  return ci_results
+
+
+def run_evaluation(config_path="configs/densenet121.yaml", output_json="results/densenet121_test.json"):
   with open(config_path, "r") as f:
     cfg = yaml.safe_load(f)
 
-  set_seed(cfg.get("seed", 42))
-  device = torch.device("cpu")  # Benchmarking strictly on CPU as per deployment specification
-  print(f"[PneumoScan Evaluation] Evaluating test split strictly on: {device}")
+  seed = cfg.get("seed", 42)
+  set_seed(seed)
+  device = torch.device("cpu")
+  print(f"[PneumoScan Evaluate] Evaluating on device: {device}")
 
   manifest_path = cfg["dataset"]["manifest_path"]
   df = pd.read_csv(manifest_path)
   test_df = df[df["split"] == "test"].reset_index(drop=True)
-  print(f"[PneumoScan Evaluation] Test split size: {len(test_df)} samples")
+  print(f"[PneumoScan Evaluate] Loaded test split: {len(test_df)} images across {test_df['patient_id'].nunique()} unique patients")
+
+  weights_path = cfg["model"].get("weights_path", "models/best_densenet.pth")
+  model_name = cfg["model"].get("name", "densenet121")
+  num_classes = cfg["model"].get("num_classes", 2)
+
+  has_custom_weights = os.path.exists(weights_path)
+  if has_custom_weights:
+    print(f"[PneumoScan Evaluate] Loading trained checkpoint from: {weights_path}")
+    checkpoint_status = f"Trained checkpoint loaded from {weights_path}"
+    model = timm.create_model(model_name, pretrained=False, num_classes=num_classes)
+    model.load_state_dict(torch.load(weights_path, map_location=device))
+  else:
+    print(f"[PneumoScan Evaluate] WARNING: Checkpoint '{weights_path}' does NOT exist.")
+    print("[PneumoScan Evaluate] Loading ImageNet-pretrained DenseNet-121 baseline with default 2-class head (as app/engine.py does).")
+    checkpoint_status = "Untrained baseline (ImageNet pretrained backbone with random 2-class head)"
+    model = timm.create_model(model_name, pretrained=True, num_classes=num_classes)
+
+  model.to(device)
+  model.eval()
 
   test_ds = TestDataset(
       test_df,
@@ -77,157 +166,111 @@ def evaluate_test(config_path="configs/densenet121.yaml"):
       crop_margin=cfg["dataset"]["crop_margin"],
       clahe_clip=cfg["dataset"]["clahe_clip"],
   )
-  # Batch size 1 to measure true per-image CPU inference latency
-  test_loader = DataLoader(test_ds, batch_size=1, shuffle=False, num_workers=0)
+  test_loader = DataLoader(test_ds, batch_size=16, shuffle=False, num_workers=0)
 
-  weights_path = cfg["model"]["weights_path"]
-  if not os.path.exists(weights_path):
-    print(f"[Notice] Custom weights not found at {weights_path}.")
-    print("[Notice] Using ImageNet pretrained backbone for dry-run test evaluation.")
-    model = timm.create_model(cfg["model"]["name"], pretrained=True, num_classes=cfg["model"]["num_classes"])
-  else:
-    print(f"[PneumoScan Evaluation] Loading trained checkpoint: {weights_path}")
-    model = timm.create_model(cfg["model"]["name"], pretrained=False, num_classes=cfg["model"]["num_classes"])
-    model.load_state_dict(torch.load(weights_path, map_location=device))
-  model.to(device)
-  model.eval()
+  all_probs = []
+  all_labels = []
 
-  # Load tuned thresholds from results/thresholds.json
-  thresholds_path = cfg["threshold_tuning"]["output_path"]
-  if os.path.exists(thresholds_path):
-    with open(thresholds_path, "r") as f:
-      thresh_data = json.load(f)
-      t_low = float(thresh_data["t_low"])
-      t_high = float(thresh_data["t_high"])
-      print(f"[PneumoScan Evaluation] Loaded thresholds from {thresholds_path}: T_low={t_low}, T_high={t_high}")
-  else:
-    t_low = 0.25
-    t_high = 0.75
-    print(f"[Warning] {thresholds_path} not found. Using fallback thresholds: T_low={t_low}, T_high={t_high}")
-
-  test_probs = []
-  test_labels = []
-  latencies_ms = []
-
+  print("[PneumoScan Evaluate] Computing predictions across test set...")
   with torch.no_grad():
-    for imgs, labels in test_loader:
+    for imgs, labels in tqdm(test_loader, desc="Testing"):
       imgs = imgs.to(device)
-      t_start = time.perf_counter()
       outputs = model(imgs)
-      t_end = time.perf_counter()
-      latencies_ms.append((t_end - t_start) * 1000.0)
+      probs = F.softmax(outputs, dim=1)[:, 1].cpu().numpy()
+      all_probs.extend(probs)
+      all_labels.extend(labels.numpy())
 
-      probs = torch.softmax(outputs, dim=1)[:, 1].cpu().numpy()[0]
-      test_probs.append(float(probs))
-      test_labels.append(int(labels.numpy()[0]))
+  all_probs = np.array(all_probs)
+  all_labels = np.array(all_labels)
 
-  test_probs = np.array(test_probs)
-  test_labels = np.array(test_labels)
+  # 1. Point estimates
+  point_metrics = compute_metrics(all_labels, all_probs, threshold=0.5)
 
-  # Binary metrics at default 0.5 threshold
-  binary_preds = (test_probs >= 0.5).astype(int)
-  cm_default = confusion_matrix(test_labels, binary_preds)
-  tn, fp, fn, tp = cm_default.ravel()
+  # 2. Patient-level bootstrap (1,000 resamples)
+  print(f"[PneumoScan Evaluate] Running 1,000 patient-level bootstrap resamples (seed={seed})...")
+  bootstrap_ci = patient_level_bootstrap(test_df, all_probs, n_bootstraps=1000, seed=seed, threshold=0.5)
 
-  auc = float(roc_auc_score(test_labels, test_probs))
-  recall = float(recall_score(test_labels, binary_preds))  # Sensitivity
-  specificity = float(tn / (tn + fp)) if (tn + fp) > 0 else 0.0
-  precision = float(precision_score(test_labels, binary_preds))
-  f1 = float(f1_score(test_labels, binary_preds))
-  accuracy = float((tp + tn) / len(test_labels))
-
-  # Three-tier triage evaluation at [T_low, T_high]
-  # Band 1: p < T_low -> Normal
-  # Band 2: T_low <= p <= T_high -> Uncertain / Refer
-  # Band 3: p > T_high -> Pneumonia Detected
-  triage_normal = test_probs < t_low
-  triage_pneumonia = test_probs > t_high
-  triage_uncertain = (test_probs >= t_low) & (test_probs <= t_high)
-
-  # High-confidence precision/specificity
-  tp_triaged = (test_labels[triage_pneumonia] == 1).sum()
-  fp_triaged = (test_labels[triage_pneumonia] == 0).sum()
-  triaged_pneumonia_precision = float(tp_triaged / len(test_labels[triage_pneumonia])) if triage_pneumonia.sum() > 0 else 0.0
-
-  tn_triaged = (test_labels[triage_normal] == 0).sum()
-  fn_triaged = (test_labels[triage_normal] == 1).sum()
-  triaged_normal_npv = float(tn_triaged / len(test_labels[triage_normal])) if triage_normal.sum() > 0 else 0.0
-
-  uncertain_count = int(triage_uncertain.sum())
-  uncertain_pct = float((uncertain_count / len(test_labels)) * 100.0)
-
-  # Latency metrics
-  latencies_ms = np.array(latencies_ms)
-  mean_latency = float(np.mean(latencies_ms))
-  p95_latency = float(np.percentile(latencies_ms, 95))
-  min_latency = float(np.min(latencies_ms))
-  max_latency = float(np.max(latencies_ms))
-  fps = float(1000.0 / mean_latency) if mean_latency > 0 else 0.0
-
-  # Assemble results
-  metrics_output = {
+  # 3. Assemble JSON output
+  out_data = {
       "timestamp": datetime.now().isoformat(),
-      "model_name": cfg["model"]["name"],
-      "weights_path": weights_path,
-      "test_samples_total": len(test_labels),
-      "test_pneumonia_cases": int((test_labels == 1).sum()),
-      "test_normal_cases": int((test_labels == 0).sum()),
-      "binary_metrics_at_0_5": {
-          "accuracy": round(accuracy, 4),
-          "roc_auc": round(auc, 4),
-          "sensitivity_recall": round(recall, 4),
-          "specificity": round(specificity, 4),
-          "precision": round(precision, 4),
-          "f1_score": round(f1, 4),
+      "config_file": config_path,
+      "checkpoint_status": checkpoint_status,
+      "weights_path": weights_path if has_custom_weights else None,
+      "test_samples_count": len(test_df),
+      "test_unique_patients_count": int(test_df["patient_id"].nunique()),
+      "test_ground_truth_distribution": {
+          "pneumonia": int((all_labels == 1).sum()),
+          "normal": int((all_labels == 0).sum()),
       },
-      "confusion_matrix_at_0_5": {
-          "true_negatives": int(tn),
-          "false_positives": int(fp),
-          "false_negatives": int(fn),
-          "true_positives": int(tp),
+      "evaluation_threshold": 0.5,
+      "point_metrics": {
+          "recall": round(point_metrics["recall"], 4),
+          "specificity": round(point_metrics["specificity"], 4),
+          "precision": round(point_metrics["precision"], 4),
+          "f1": round(point_metrics["f1"], 4),
+          "auc": round(point_metrics["auc"], 4) if point_metrics["auc"] is not None else None,
       },
-      "three_tier_triage": {
-          "t_low": round(t_low, 4),
-          "t_high": round(t_high, 4),
-          "normal_tier_count": int(triage_normal.sum()),
-          "normal_tier_negative_predictive_value": round(triaged_normal_npv, 4),
-          "pneumonia_tier_count": int(triage_pneumonia.sum()),
-          "pneumonia_tier_precision": round(triaged_pneumonia_precision, 4),
-          "uncertain_referral_count": uncertain_count,
-          "uncertain_referral_percentage": round(uncertain_pct, 2),
+      "bootstrap_95_ci_by_patient": {
+          "bootstrap_replicates": 1000,
+          "recall": {
+              "point_estimate": round(point_metrics["recall"], 4),
+              "ci_95_lower": round(bootstrap_ci["recall"]["ci_95_lower"], 4),
+              "ci_95_upper": round(bootstrap_ci["recall"]["ci_95_upper"], 4),
+          },
+          "specificity": {
+              "point_estimate": round(point_metrics["specificity"], 4),
+              "ci_95_lower": round(bootstrap_ci["specificity"]["ci_95_lower"], 4),
+              "ci_95_upper": round(bootstrap_ci["specificity"]["ci_95_upper"], 4),
+          },
+          "precision": {
+              "point_estimate": round(point_metrics["precision"], 4),
+              "ci_95_lower": round(bootstrap_ci["precision"]["ci_95_lower"], 4),
+              "ci_95_upper": round(bootstrap_ci["precision"]["ci_95_upper"], 4),
+          },
+          "f1": {
+              "point_estimate": round(point_metrics["f1"], 4),
+              "ci_95_lower": round(bootstrap_ci["f1"]["ci_95_lower"], 4),
+              "ci_95_upper": round(bootstrap_ci["f1"]["ci_95_upper"], 4),
+          },
+          "auc": {
+              "point_estimate": round(point_metrics["auc"], 4) if point_metrics["auc"] is not None else None,
+              "ci_95_lower": round(bootstrap_ci["auc"]["ci_95_lower"], 4),
+              "ci_95_upper": round(bootstrap_ci["auc"]["ci_95_upper"], 4),
+          },
       },
-      "cpu_latency_benchmark_ms": {
-          "device": "CPU",
-          "mean_ms": round(mean_latency, 2),
-          "p95_ms": round(p95_latency, 2),
-          "min_ms": round(min_latency, 2),
-          "max_ms": round(max_latency, 2),
-          "throughput_fps": round(fps, 1),
-      },
+      "confusion_matrix": point_metrics["confusion_matrix"],
   }
 
-  os.makedirs("results", exist_ok=True)
-  test_metrics_path = cfg["evaluation"]["test_metrics_path"]
-  with open(test_metrics_path, "w") as f:
-    json.dump(metrics_output, f, indent=2)
+  os.makedirs(os.path.dirname(output_json), exist_ok=True)
+  with open(output_json, "w") as f:
+    json.dump(out_data, f, indent=2)
 
-  cm_output_path = cfg["evaluation"]["confusion_matrix_path"]
-  with open(cm_output_path, "w") as f:
-    json.dump(metrics_output["confusion_matrix_at_0_5"], f, indent=2)
+  print(f"\n[PneumoScan Evaluate] Results successfully saved to: {output_json}")
 
-  latency_output_path = cfg["evaluation"]["latency_benchmark_path"]
-  with open(latency_output_path, "w") as f:
-    json.dump(metrics_output["cpu_latency_benchmark_ms"], f, indent=2)
-
-  print("\n================ TEST SPLIT EVALUATION RESULTS ================")
-  print(json.dumps(metrics_output, indent=2))
-  print(f"\n[Saved] Test metrics saved to: {test_metrics_path}")
-  print(f"[Saved] Confusion matrix saved to: {cm_output_path}")
-  print(f"[Saved] Latency benchmark saved to: {latency_output_path}")
+  # 4. Print clean Markdown Table
+  print("\n" + "=" * 70)
+  print(f"PNEUMOSCAN AI: TEST SPLIT EVALUATION (DenseNet-121)")
+  print(f"Checkpoint: {checkpoint_status}")
+  print(f"Evaluated on {len(test_df)} images ({test_df['patient_id'].nunique()} patients)")
+  print("=" * 70)
+  print(f"{'Metric':<20} | {'Point Estimate':<15} | {'95% Patient Bootstrap CI':<25}")
+  print("-" * 70)
+  for m_name in ["recall", "specificity", "precision", "f1", "auc"]:
+    pt = out_data["bootstrap_95_ci_by_patient"][m_name]["point_estimate"]
+    lo = out_data["bootstrap_95_ci_by_patient"][m_name]["ci_95_lower"]
+    hi = out_data["bootstrap_95_ci_by_patient"][m_name]["ci_95_upper"]
+    pt_str = f"{pt:.4f}" if pt is not None else "N/A"
+    ci_str = f"[{lo:.4f}, {hi:.4f}]" if lo is not None else "N/A"
+    print(f"{m_name.capitalize():<20} | {pt_str:<15} | {ci_str:<25}")
+  print("-" * 70)
+  cm = point_metrics["confusion_matrix"]
+  print(f"Confusion Matrix: TN={cm['true_negatives']}, FP={cm['false_positives']}, FN={cm['false_negatives']}, TP={cm['true_positives']}")
+  print("=" * 70 + "\n")
 
 
 if __name__ == "__main__":
   parser = argparse.ArgumentParser()
   parser.add_argument("--config", type=str, default="configs/densenet121.yaml")
+  parser.add_argument("--output", type=str, default="results/densenet121_test.json")
   args = parser.parse_args()
-  evaluate_test(args.config)
+  run_evaluation(args.config, args.output)

@@ -25,8 +25,10 @@ def build_patient_aware_splits(data_dir="data/chest_xray", output_csv="data/pati
         binary_label = 0 if subtype == "NORMAL" else 1
         class_name = "NORMAL" if subtype == "NORMAL" else "PNEUMONIA"
         
+        # Store relative forward-slash path so it works across Windows, Colab, and Kaggle
+        rel_path = os.path.relpath(f, start=".").replace("\\", "/")
         records.append({
-            "filepath": os.path.abspath(f),
+            "filepath": rel_path,
             "filename": base,
             "subtype": subtype,
             "class_name": class_name,

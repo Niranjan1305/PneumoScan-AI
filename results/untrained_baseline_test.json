@@ -1,0 +1,54 @@
+{
+  "timestamp": "2026-11-21T19:37:49.186673",
+  "config_file": "configs/densenet121.yaml",
+  "checkpoint_status": "Untrained baseline (ImageNet pretrained backbone with random 2-class head)",
+  "weights_path": null,
+  "test_samples_count": 961,
+  "test_unique_patients_count": 463,
+  "test_ground_truth_distribution": {
+    "pneumonia": 746,
+    "normal": 215
+  },
+  "evaluation_threshold": 0.5,
+  "point_metrics": {
+    "recall": 0.9906,
+    "specificity": 0.0,
+    "precision": 0.7746,
+    "f1": 0.8694,
+    "auc": 0.5133
+  },
+  "bootstrap_95_ci_by_patient": {
+    "bootstrap_replicates": 1000,
+    "recall": {
+      "point_estimate": 0.9906,
+      "ci_95_lower": 0.9829,
+      "ci_95_upper": 0.9964
+    },
+    "specificity": {
+      "point_estimate": 0.0,
+      "ci_95_lower": 0.0,
+      "ci_95_upper": 0.0
+    },
+    "precision": {
+      "point_estimate": 0.7746,
+      "ci_95_lower": 0.7332,
+      "ci_95_upper": 0.812
+    },
+    "f1": {
+      "point_estimate": 0.8694,
+      "ci_95_lower": 0.8417,
+      "ci_95_upper": 0.8936
+    },
+    "auc": {
+      "point_estimate": 0.5133,
+      "ci_95_lower": 0.4683,
+      "ci_95_upper": 0.5607
+    }
+  },
+  "confusion_matrix": {
+    "true_negatives": 0,
+    "false_positives": 215,
+    "false_negatives": 7,
+    "true_positives": 739
+  }
+}
