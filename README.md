@@ -19,70 +19,90 @@
 
 ---
 
-## 🔬 Core Innovations & Engineering Highlights
+## 🔬 Core Methodological Standards
 
-1. **Strict Patient-Aware Splitting (0% Data Leakage):**
-   - Automatically parsed patient identifiers from Kermany Mendeley filenames.
-   - Guaranteed that no patient appears across Train, Validation, and Test partitions.
-2. **Shortcut Learning Defense:**
-   - Automated 5% border margin suppression to eliminate radiopaque corner markers ("PORTABLE", "AP", "L", "R").
-   - Contrast Limited Adaptive Histogram Equalization (CLAHE) to standardize contrast across hospital scanners.
-3. **Calibrated Three-Tier Triage ($T_{\text{low}}, T_{\text{high}}$):**
-   - 🟢 **Normal** ($p < 0.25$): High-confidence negative.
-   - 🟡 **Inconclusive / Refer** ($0.25 \le p \le 0.75$): Equivocal lung opacity flagged for priority specialist review.
-   - 🔴 **Pneumonia Detected** ($p > 0.75$): Rule-in consolidation / infiltrate.
-4. **Grad-CAM++ Explainability:**
-   - Second-order gradient-weighted localization targeting DenseNet-121's `denseblock4`.
-5. **Interactive Clinical Dashboard:**
-   - Drag-and-drop before-and-after split comparison slider.
-   - Sub-120ms CPU inference latency.
-   - Support for standard image formats (JPEG, PNG) and medical DICOM (`.dcm`) files.
-
----
-
-## 🚀 How to Run the Application
-
-### Method 1: Double-click
-Simply double-click `run_app.bat` in Windows Explorer.
-
-### Method 2: PowerShell
-```powershell
-.\.venv\Scripts\Activate.ps1
-streamlit run app/app.py
-```
-Your browser will open `http://localhost:8501`.
+1. **Zero Data Leakage via Patient-Aware Splitting:**
+   - Manifest: `data/patient_aware_splits.csv` (Grouped strictly by patient ID extracted via regex from acquisition filenames).
+   - Zero patient overlap across Train, Validation, and Test sets.
+2. **Strict Test Set Isolation:**
+   - The test partition is evaluated **only once** by `scripts/evaluate.py` on the final checkpoint.
+   - All hyperparameter tuning, model checkpoint selection, and threshold calibration ($T_{\text{low}}, T_{\text{high}}$) are performed strictly on the validation partition (`val`).
+3. **No Estimated or Hardcoded Numbers:**
+   - Every metric reported in documentation, reports, or the UI is computed by a script and loaded directly from saved JSON records in `results/`.
+4. **Reproducibility:**
+   - Fixed random seeds across all scripts.
+   - Experiment configurations defined declaratively in `configs/*.yaml`.
+5. **Shortcut Learning Mitigation:**
+   - Automated 5% border margin suppression to remove radiopaque scanner tokens (`"PORTABLE"`, `"AP"`, `"L"`, `"R"`).
+   - Contrast Limited Adaptive Histogram Equalization (CLAHE) for cross-scanner normalization.
+6. **Interpretability:**
+   - Grad-CAM++ with second-order gradient weighting hooked into DenseNet-121's `denseblock4`.
 
 ---
 
-## 🧪 Live Presentation Demo Instructions (For Viva)
-
-1. Open the dashboard via `run_app.bat` or `streamlit run app/app.py`.
-2. In the left sidebar under **"🧪 Live Presentation Demo Pack"**, choose any pre-loaded test case:
-   - `DEMO_NORMAL_P171327.jpeg`: Demonstrates clean, bilateral aeration.
-   - `DEMO_BACTERIA_P1514320.jpeg`: Demonstrates focal consolidation opacity.
-   - `DEMO_VIRUS_P131422.jpeg`: Demonstrates diffuse interstitial opacities.
-3. Slide the interactive divider back and forth to show the panel how **Grad-CAM++** highlights the exact lung pathology while ignoring bones and background markers.
-4. Click **"Download Clinical Triage Report"** to export the structured audit summary.
-
----
-
-## 📁 Repository Directory Structure
+## 📁 Repository Structure
 
 ```text
 d:\mini project\
-├── app/
-│   ├── app.py                     # Interactive Streamlit Web Dashboard
-│   └── engine.py                  # Core inference, DICOM parsing & Grad-CAM++
+├── configs/
+│   └── densenet121.yaml          # Declarative configuration (seeds, paths, hyperparameters)
 ├── data/
-│   ├── chest_xray/                # Raw unzipped dataset
-│   └── patient_aware_splits.csv   # Leakage-free master manifest
-├── demo_samples/                  # 12 Curated demo images for live viva presentation
-├── models/                        # Saved checkpoints, ROC curves, confusion matrices
+│   ├── chest_xray/               # Raw image repository
+│   └── patient_aware_splits.csv  # Patient-grouped master manifest
+├── demo_samples/                 # Curated test samples for live demonstration
+├── models/                       # Model weight checkpoints
+├── results/                      # Computed, verifiable JSON metrics (no hardcoding)
+│   ├── thresholds.json           # Tuned on validation split
+│   ├── test_metrics.json         # Evaluated on test split
+│   ├── confusion_matrix.json     # Test confusion matrix counts
+│   └── latency_benchmark.json    # Measured CPU inference latency
 ├── scripts/
-│   ├── split_data.py              # Patient ID parsing & GroupShuffleSplit
-│   ├── train.py                   # PyTorch DenseNet training with Focal Loss
-│   └── curate_demo_samples.py     # Demo sample extraction utility
-├── run_app.bat                    # One-click Windows launcher
-├── run_app.ps1                    # PowerShell launcher
-└── requirements.txt               # Locked dependencies
+│   ├── split_data.py             # Generates patient_aware_splits.csv
+│   ├── train.py                  # Trains on train split, checkpoints on val split
+│   ├── tune_thresholds.py        # Tunes T_low and T_high on validation split
+│   ├── evaluate.py               # Final one-pass evaluation on test split
+│   └── curate_demo_samples.py    # Test sample curation utility
+├── app/
+│   ├── app.py                    # Streamlit clinical dashboard (reads from results/)
+│   └── engine.py                 # Core inference, DICOM parsing & Grad-CAM++
+├── run_app.bat                   # Windows batch launcher
+├── run_app.ps1                   # PowerShell launcher
+└── requirements.txt              # Environment dependencies
 ```
+
+---
+
+## 🚀 Execution Workflow
+
+### Step 1: Generate Patient-Aware Splits
+```powershell
+python scripts/split_data.py
+```
+Outputs `data/patient_aware_splits.csv` with zero patient overlap.
+
+### Step 2: Train Model (Train on Train, Checkpoint on Val)
+```powershell
+python scripts/train.py --config configs/densenet121.yaml
+```
+Saves the best checkpoint to `models/best_densenet.pth` based on validation loss, and logs validation trajectory to `results/training_history.json`.
+
+### Step 3: Tune Dual Thresholds on Validation Split
+```powershell
+python scripts/tune_thresholds.py --config configs/densenet121.yaml
+```
+Derives $T_{\text{low}}$ and $T_{\text{high}}$ strictly from validation ROC statistics and writes `results/thresholds.json`.
+
+### Step 4: Evaluate Final Model on Test Split
+```powershell
+python scripts/evaluate.py --config configs/densenet121.yaml
+```
+Evaluates the final checkpoint on the held-out test split, saving:
+- `results/test_metrics.json`
+- `results/confusion_matrix.json`
+- `results/latency_benchmark.json`
+
+### Step 5: Launch the Clinical Dashboard
+```powershell
+.\run_app.bat
+```
+The UI starts at `http://localhost:8501`, loading thresholds and benchmarks dynamically from `results/`.

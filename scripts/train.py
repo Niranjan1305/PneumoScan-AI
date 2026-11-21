@@ -1,205 +1,226 @@
+import argparse
+import json
 import os
+import random
 import cv2
 import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
-import seaborn as sns
-from sklearn.metrics import classification_report, confusion_matrix, roc_auc_score, roc_curve
-
+import timm
 import torch
 import torch.nn as nn
-from torch.utils.data import Dataset, DataLoader
-import timm
+from torch.utils.data import DataLoader, Dataset
 from tqdm import tqdm
+import yaml
 
 
-# 1. Focal Loss Definition
+def set_seed(seed):
+  random.seed(seed)
+  np.random.seed(seed)
+  torch.manual_seed(seed)
+  if torch.cuda.is_available():
+    torch.cuda.manual_seed_all(seed)
+  torch.backends.cudnn.deterministic = True
+  torch.backends.cudnn.benchmark = False
+
+
 class FocalLoss(nn.Module):
-    def __init__(self, alpha=0.35, gamma=2.0):
-        super(FocalLoss, self).__init__()
-        self.alpha = alpha
-        self.gamma = gamma
-        self.ce = nn.CrossEntropyLoss(reduction="none")
 
-    def forward(self, inputs, targets):
-        ce_loss = self.ce(inputs, targets)
-        pt = torch.exp(-ce_loss)
-        focal_loss = self.alpha * ((1 - pt) ** self.gamma) * ce_loss
-        return focal_loss.mean()
+  def __init__(self, alpha=0.35, gamma=2.0):
+    super().__init__()
+    self.alpha = alpha
+    self.gamma = gamma
+    self.ce = nn.CrossEntropyLoss(reduction="none")
+
+  def forward(self, inputs, targets):
+    ce_loss = self.ce(inputs, targets)
+    pt = torch.exp(-ce_loss)
+    focal_loss = self.alpha * ((1 - pt) ** self.gamma) * ce_loss
+    return focal_loss.mean()
 
 
-# 2. Dataset Definition with Shortcut Defense (Border Crop + CLAHE)
 class ChestXRayDataset(Dataset):
-    def __init__(self, df, is_train=False):
-        self.df = df.reset_index(drop=True)
-        self.is_train = is_train
 
-    def __len__(self):
-        return len(self.df)
+  def __init__(self, df, img_size=224, crop_margin=0.05, clahe_clip=2.0, is_train=False):
+    self.df = df.reset_index(drop=True)
+    self.img_size = img_size
+    self.crop_margin = crop_margin
+    self.clahe_clip = clahe_clip
+    self.is_train = is_train
 
-    def __getitem__(self, idx):
-        row = self.df.iloc[idx]
-        img = cv2.imread(row["filepath"], cv2.IMREAD_GRAYSCALE)
-        if img is None:
-            img = np.zeros((224, 224), dtype=np.uint8)
+  def __len__(self):
+    return len(self.df)
 
-        # Shortcut defense: 5% margin crop
-        h, w = img.shape
-        img = img[int(h * 0.05):int(h * 0.95), int(w * 0.05):int(w * 0.95)]
+  def __getitem__(self, idx):
+    row = self.df.iloc[idx]
+    img = cv2.imread(row["filepath"], cv2.IMREAD_GRAYSCALE)
+    if img is None:
+      img = np.zeros((self.img_size, self.img_size), dtype=np.uint8)
 
-        # CLAHE
-        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-        img = clahe.apply(img)
-        img = cv2.resize(img, (224, 224))
+    # Shortcut defense: margin crop
+    h, w = img.shape
+    top = int(h * self.crop_margin)
+    bottom = int(h * (1.0 - self.crop_margin))
+    left = int(w * self.crop_margin)
+    right = int(w * (1.0 - self.crop_margin))
+    if bottom > top and right > left:
+      img = img[top:bottom, left:right]
 
-        # Augmentation for training
-        if self.is_train:
-            if np.random.rand() > 0.5:
-                img = cv2.flip(img, 1)  # horizontal flip
+    # Contrast enhancement
+    clahe = cv2.createCLAHE(clipLimit=self.clahe_clip, tileGridSize=(8, 8))
+    img = clahe.apply(img)
+    img = cv2.resize(img, (self.img_size, self.img_size))
 
-        tensor = np.stack([img] * 3, axis=-1).astype(np.float32) / 255.0
-        tensor = (tensor - [0.485, 0.456, 0.406]) / [0.229, 0.224, 0.225]
-        tensor = torch.tensor(tensor, dtype=torch.float32).permute(2, 0, 1)
+    if self.is_train and np.random.rand() > 0.5:
+      img = cv2.flip(img, 1)
 
-        return tensor, torch.tensor(row["label"], dtype=torch.long)
+    tensor = np.stack([img] * 3, axis=-1).astype(np.float32) / 255.0
+    tensor = (tensor - [0.485, 0.456, 0.406]) / [0.229, 0.224, 0.225]
+    tensor = torch.tensor(tensor, dtype=torch.float32).permute(2, 0, 1)
 
-
-def evaluate_and_plot(model, loader, device, output_dir="models"):
-    model.eval()
-    all_preds = []
-    all_targets = []
-    all_probs = []
-
-    with torch.no_grad():
-        for imgs, labels in loader:
-            imgs = imgs.to(device)
-            outputs = model(imgs)
-            probs = torch.softmax(outputs, dim=1)[:, 1]
-            preds = torch.argmax(outputs, dim=1)
-
-            all_probs.extend(probs.cpu().numpy())
-            all_preds.extend(preds.cpu().numpy())
-            all_targets.extend(labels.numpy())
-
-    all_preds = np.array(all_preds)
-    all_targets = np.array(all_targets)
-    all_probs = np.array(all_probs)
-
-    # 1. Metrics
-    report = classification_report(all_targets, all_preds, target_names=["NORMAL", "PNEUMONIA"], output_dict=True)
-    auc = roc_auc_score(all_targets, all_probs)
-    print("\n=== Final Test Evaluation ===")
-    print(f"ROC-AUC: {auc:.4f}")
-    print(f"Pneumonia Recall (Sensitivity): {report['PNEUMONIA']['recall']*100:.2f}%")
-    print(f"Normal Specificity: {report['NORMAL']['recall']*100:.2f}%")
-
-    os.makedirs(output_dir, exist_ok=True)
-
-    # 2. Confusion Matrix Plot
-    cm = confusion_matrix(all_targets, all_preds)
-    plt.figure(figsize=(6, 5))
-    sns.heatmap(cm, annot=True, fmt="d", cmap="Blues",
-                xticklabels=["Normal", "Pneumonia"],
-                yticklabels=["Normal", "Pneumonia"])
-    plt.title(f"PneumoScan DenseNet-121 Confusion Matrix\n(ROC-AUC: {auc:.3f})")
-    plt.ylabel("Ground Truth")
-    plt.xlabel("Predicted Label")
-    plt.tight_layout()
-    cm_path = os.path.join(output_dir, "confusion_matrix.png")
-    plt.savefig(cm_path, dpi=300)
-    plt.close()
-    print(f"Saved confusion matrix plot to {cm_path}")
-
-    # 3. ROC Curve Plot
-    fpr, tpr, thresholds = roc_curve(all_targets, all_probs)
-    plt.figure(figsize=(7, 6))
-    plt.plot(fpr, tpr, color="#2563eb", lw=2, label=f"DenseNet-121 (AUC = {auc:.3f})")
-    plt.plot([0, 1], [0, 1], color="gray", lw=1.5, linestyle="--")
-    plt.xlim([0.0, 1.0])
-    plt.ylim([0.0, 1.05])
-    plt.xlabel("False Positive Rate (1 - Specificity)")
-    plt.ylabel("True Positive Rate (Sensitivity / Recall)")
-    plt.title("Receiver Operating Characteristic (ROC) Curve")
-    plt.legend(loc="lower right")
-    plt.grid(True, alpha=0.3)
-    plt.tight_layout()
-    roc_path = os.path.join(output_dir, "roc_curve.png")
-    plt.savefig(roc_path, dpi=300)
-    plt.close()
-    print(f"Saved ROC curve plot to {roc_path}")
-
-    return report, auc
+    return tensor, torch.tensor(row["label"], dtype=torch.long)
 
 
-def run_training(epochs=5, batch_size=16, lr=1e-4):
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"Starting training on device: {device}")
+def evaluate_val(model, loader, criterion, device):
+  model.eval()
+  total_loss = 0.0
+  p_correct = 0
+  p_total = 0
+  all_correct = 0
+  total_samples = 0
 
-    manifest_csv = "data/patient_aware_splits.csv"
-    if not os.path.exists(manifest_csv):
-        raise FileNotFoundError(f"Missing {manifest_csv}. Run scripts/split_data.py first.")
+  with torch.no_grad():
+    for imgs, labels in loader:
+      imgs, labels = imgs.to(device), labels.to(device)
+      outputs = model(imgs)
+      loss = criterion(outputs, labels)
+      total_loss += loss.item() * imgs.size(0)
 
-    df = pd.read_csv(manifest_csv)
-    train_df = df[df["split"] == "train"]
-    val_df = df[df["split"] == "val"]
-    test_df = df[df["split"] == "test"]
+      preds = torch.argmax(outputs, dim=1)
+      all_correct += (preds == labels).sum().item()
+      total_samples += labels.size(0)
 
-    train_ds = ChestXRayDataset(train_df, is_train=True)
-    val_ds = ChestXRayDataset(val_df, is_train=False)
-    test_ds = ChestXRayDataset(test_df, is_train=False)
+      p_mask = labels == 1
+      p_total += p_mask.sum().item()
+      p_correct += (preds[p_mask] == 1).sum().item()
 
-    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, num_workers=0)
-    val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False, num_workers=0)
-    test_loader = DataLoader(test_ds, batch_size=batch_size, shuffle=False, num_workers=0)
+  avg_loss = total_loss / total_samples if total_samples > 0 else 0.0
+  accuracy = all_correct / total_samples if total_samples > 0 else 0.0
+  p_recall = p_correct / p_total if p_total > 0 else 0.0
 
-    model = timm.create_model("densenet121", pretrained=True, num_classes=2)
-    model.to(device)
+  return avg_loss, accuracy, p_recall
 
-    criterion = FocalLoss(alpha=0.35, gamma=2.0)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-2)
 
-    best_val_recall = 0.0
-    os.makedirs("models", exist_ok=True)
-    best_weights_path = "models/best_densenet.pth"
+def main():
+  parser = argparse.ArgumentParser()
+  parser.add_argument("--config", type=str, default="configs/densenet121.yaml")
+  args = parser.parse_args()
 
-    for epoch in range(1, epochs + 1):
-        model.train()
-        train_loss = 0.0
-        pbar = tqdm(train_loader, desc=f"Epoch {epoch}/{epochs}")
-        for imgs, labels in pbar:
-            imgs, labels = imgs.to(device), labels.to(device)
-            optimizer.zero_grad()
-            outputs = model(imgs)
-            loss = criterion(outputs, labels)
-            loss.backward()
-            optimizer.step()
-            train_loss += loss.item()
-            pbar.set_postfix({"loss": f"{loss.item():.4f}"})
+  with open(args.config, "r") as f:
+    cfg = yaml.safe_load(f)
 
-        # Validation
-        model.eval()
-        p_correct, p_total = 0, 0
-        with torch.no_grad():
-            for imgs, labels in val_loader:
-                imgs, labels = imgs.to(device), labels.to(device)
-                preds = torch.argmax(model(imgs), dim=1)
-                p_mask = labels == 1
-                p_total += p_mask.sum().item()
-                p_correct += (preds[p_mask] == 1).sum().item()
+  set_seed(cfg.get("seed", 42))
+  device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+  print(f"[PneumoScan Train] Using device: {device}")
+  print(f"[PneumoScan Train] Loaded config from: {args.config}")
 
-        val_recall = p_correct / p_total if p_total > 0 else 0
-        print(f"Epoch {epoch:02d} | Avg Loss: {train_loss/len(train_loader):.4f} | Val Pneumonia Recall: {val_recall*100:.2f}%")
+  manifest_path = cfg["dataset"]["manifest_path"]
+  if not os.path.exists(manifest_path):
+    raise FileNotFoundError(f"Manifest not found: {manifest_path}")
 
-        if val_recall > best_val_recall:
-            best_val_recall = val_recall
-            torch.save(model.state_dict(), best_weights_path)
-            print(f"--> [Checkpoint] Saved new best model to {best_weights_path} (Recall: {val_recall*100:.2f}%)")
+  df = pd.read_csv(manifest_path)
+  train_df = df[df["split"] == "train"]
+  val_df = df[df["split"] == "val"]
 
-    # Load best weights and evaluate on test set
-    if os.path.exists(best_weights_path):
-        model.load_state_dict(torch.load(best_weights_path, map_location=device))
-    evaluate_and_plot(model, test_loader, device)
+  print(f"[PneumoScan Train] Train samples: {len(train_df)}, Val samples: {len(val_df)}")
+  print("[PneumoScan Train] NOTE: Test split is strictly isolated and will NOT be accessed during training.")
+
+  train_ds = ChestXRayDataset(
+      train_df,
+      img_size=cfg["dataset"]["img_size"],
+      crop_margin=cfg["dataset"]["crop_margin"],
+      clahe_clip=cfg["dataset"]["clahe_clip"],
+      is_train=True,
+  )
+  val_ds = ChestXRayDataset(
+      val_df,
+      img_size=cfg["dataset"]["img_size"],
+      crop_margin=cfg["dataset"]["crop_margin"],
+      clahe_clip=cfg["dataset"]["clahe_clip"],
+      is_train=False,
+  )
+
+  batch_size = cfg["training"]["batch_size"]
+  train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, num_workers=0)
+  val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False, num_workers=0)
+
+  model = timm.create_model(
+      cfg["model"]["name"],
+      pretrained=cfg["model"]["pretrained"],
+      num_classes=cfg["model"]["num_classes"],
+  )
+  model.to(device)
+
+  criterion = FocalLoss(
+      alpha=cfg["training"]["focal_loss_alpha"],
+      gamma=cfg["training"]["focal_loss_gamma"],
+  )
+  optimizer = torch.optim.AdamW(
+      model.parameters(),
+      lr=float(cfg["training"]["lr"]),
+      weight_decay=float(cfg["training"]["weight_decay"]),
+  )
+
+  epochs = cfg["training"]["epochs"]
+  best_val_loss = float("inf")
+  weights_path = cfg["model"]["weights_path"]
+  os.makedirs(os.path.dirname(weights_path), exist_ok=True)
+  os.makedirs("results", exist_ok=True)
+
+  history = []
+
+  for epoch in range(1, epochs + 1):
+    model.train()
+    running_loss = 0.0
+    total_train = 0
+
+    pbar = tqdm(train_loader, desc=f"Epoch {epoch}/{epochs}")
+    for imgs, labels in pbar:
+      imgs, labels = imgs.to(device), labels.to(device)
+      optimizer.zero_grad()
+      outputs = model(imgs)
+      loss = criterion(outputs, labels)
+      loss.backward()
+      optimizer.step()
+
+      running_loss += loss.item() * imgs.size(0)
+      total_train += labels.size(0)
+      pbar.set_postfix({"train_loss": f"{loss.item():.4f}"})
+
+    epoch_train_loss = running_loss / total_train if total_train > 0 else 0.0
+    val_loss, val_acc, val_recall = evaluate_val(model, val_loader, criterion, device)
+
+    print(
+        f"Epoch {epoch:02d} | Train Loss: {epoch_train_loss:.4f} | "
+        f"Val Loss: {val_loss:.4f} | Val Acc: {val_acc*100:.2f}% | Val Pneumonia Recall: {val_recall*100:.2f}%"
+    )
+
+    history.append({
+        "epoch": epoch,
+        "train_loss": epoch_train_loss,
+        "val_loss": val_loss,
+        "val_accuracy": val_acc,
+        "val_pneumonia_recall": val_recall,
+    })
+
+    if val_loss < best_val_loss:
+      best_val_loss = val_loss
+      torch.save(model.state_dict(), weights_path)
+      print(f"--> Saved best model checkpoint to {weights_path} (Val Loss: {val_loss:.4f})")
+
+  with open("results/training_history.json", "w") as f:
+    json.dump({"config": cfg, "history": history, "best_val_loss": best_val_loss}, f, indent=2)
+  print("[PneumoScan Train] Training history saved to results/training_history.json")
 
 
 if __name__ == "__main__":
-    run_training(epochs=5, batch_size=16)
+  main()

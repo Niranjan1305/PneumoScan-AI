@@ -1,0 +1,32 @@
+seed: 42
+
+dataset:
+  manifest_path: "data/patient_aware_splits.csv"
+  img_size: 224
+  crop_margin: 0.05
+  clahe_clip: 2.0
+
+model:
+  name: "densenet121"
+  pretrained: true
+  num_classes: 2
+  weights_path: "models/best_densenet.pth"
+
+training:
+  batch_size: 16
+  epochs: 5
+  lr: 0.0001
+  weight_decay: 0.01
+  focal_loss_gamma: 2.0
+  focal_loss_alpha: 0.35
+
+threshold_tuning:
+  target_recall: 0.95
+  target_specificity: 0.90
+  output_path: "results/thresholds.json"
+
+evaluation:
+  test_metrics_path: "results/test_metrics.json"
+  confusion_matrix_path: "results/confusion_matrix.json"
+  roc_curve_path: "results/roc_curve.json"
+  latency_benchmark_path: "results/latency_benchmark.json"
