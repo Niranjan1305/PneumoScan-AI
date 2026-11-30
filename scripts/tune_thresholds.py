@@ -21,14 +21,42 @@ def set_seed(seed):
     torch.cuda.manual_seed_all(seed)
 
 
+def apply_mask(img, mask_mode="none", mask_ring=0.10):
+  """Applies spatial masking on a single uint8 image (H, W).
+  - 'none': returns unmodified image.
+  - 'border_only': keeps only the outer ring of width (mask_ring * dimension); interior set to 0.
+  - 'center_only': zeroes the outer ring of width (mask_ring * dimension); interior kept.
+  """
+  if mask_mode is None or mask_mode == "none":
+    return img
+  h, w = img.shape[:2]
+  top = int(h * mask_ring)
+  bottom = int(h * (1.0 - mask_ring))
+  left = int(w * mask_ring)
+  right = int(w * (1.0 - mask_ring))
+
+  if mask_mode == "border_only":
+    masked = img.copy()
+    masked[top:bottom, left:right] = 0
+    return masked
+  elif mask_mode == "center_only":
+    masked = np.zeros_like(img)
+    masked[top:bottom, left:right] = img[top:bottom, left:right]
+    return masked
+  else:
+    raise ValueError(f"Unknown mask_mode: {mask_mode}")
+
+
 class ValDataset(Dataset):
 
-  def __init__(self, df, data_root=".", img_size=224, crop_margin=0.05, clahe_clip=2.0):
+  def __init__(self, df, data_root=".", img_size=224, crop_margin=0.05, clahe_clip=2.0, mask_mode="none", mask_ring=0.10):
     self.df = df.reset_index(drop=True)
     self.data_root = data_root
     self.img_size = img_size
     self.crop_margin = crop_margin
     self.clahe_clip = clahe_clip
+    self.mask_mode = mask_mode
+    self.mask_ring = mask_ring
 
   def __len__(self):
     return len(self.df)
@@ -57,6 +85,9 @@ class ValDataset(Dataset):
     img = clahe.apply(img)
     img = cv2.resize(img, (self.img_size, self.img_size))
 
+    # Apply spatial shortcut audit masking (after crop + CLAHE + resize to 224, on uint8)
+    img = apply_mask(img, self.mask_mode, self.mask_ring)
+
     tensor = np.stack([img] * 3, axis=-1).astype(np.float32) / 255.0
     tensor = (tensor - [0.485, 0.456, 0.406]) / [0.229, 0.224, 0.225]
     tensor = torch.tensor(tensor, dtype=torch.float32).permute(2, 0, 1)
@@ -64,13 +95,84 @@ class ValDataset(Dataset):
     return tensor, torch.tensor(row["label"], dtype=torch.long)
 
 
-def tune_thresholds(config_path="configs/densenet121.yaml", data_root=".", ckpt_dir=None):
+def compute_binary_metrics_at_threshold(y_true, y_prob, threshold):
+  y_pred = (y_prob >= threshold).astype(int)
+  tp = int(np.sum((y_pred == 1) & (y_true == 1)))
+  fn = int(np.sum((y_pred == 0) & (y_true == 1)))
+  tn = int(np.sum((y_pred == 0) & (y_true == 0)))
+  fp = int(np.sum((y_pred == 1) & (y_true == 0)))
+  rec = float(tp / (tp + fn)) if (tp + fn) > 0 else 0.0
+  spec = float(tn / (tn + fp)) if (tn + fp) > 0 else 0.0
+  return round(rec, 4), round(spec, 4)
+
+
+def derive_thresholds(val_labels, val_probs, target_recall=0.95, target_specificity=0.90):
+  val_labels = np.asarray(val_labels)
+  val_probs = np.asarray(val_probs)
+  val_auc = float(roc_auc_score(val_labels, val_probs))
+  fpr, tpr, thresholds = roc_curve(val_labels, val_probs)
+
+  # 1. Solve for T_low to guarantee validation Sensitivity >= target_recall
+  valid_recall_indices = np.where(tpr >= target_recall)[0]
+  if len(valid_recall_indices) > 0:
+    raw_t_low = float(thresholds[valid_recall_indices[0]])
+  else:
+    raw_t_low = 0.20
+
+  # 2. Solve for T_high to guarantee validation Specificity >= target_specificity
+  target_max_fpr = 1.0 - target_specificity
+  valid_spec_indices = np.where(fpr <= target_max_fpr)[0]
+  if len(valid_spec_indices) > 0:
+    raw_t_high = float(thresholds[valid_spec_indices[-1]])
+  else:
+    raw_t_high = 0.80
+
+  # Evaluate band relationship
+  if raw_t_low < raw_t_high:
+    band_empty = False
+    t_low = round(raw_t_low, 4)
+    t_high = round(raw_t_high, 4)
+    uncertain_mask = (val_probs >= t_low) & (val_probs <= t_high)
+    uncertain_pct = float((uncertain_mask.sum() / len(val_probs)) * 100.0)
+  else:
+    # Model meets both targets at one cutoff
+    band_empty = True
+    midpoint = round((raw_t_low + raw_t_high) / 2.0, 4)
+    print("\n" + "=" * 78)
+    print(f"ℹ️  [NOTICE] T_low ({raw_t_low:.4f}) >= T_high ({raw_t_high:.4f}): Dual-threshold band is empty.")
+    print("   The model meets both sensitivity and specificity targets at a single cutoff.")
+    print(f"   Setting both thresholds to midpoint: {midpoint:.4f} (band_empty: true)")
+    print("=" * 78 + "\n")
+    t_low = midpoint
+    t_high = midpoint
+    uncertain_pct = 0.0
+
+  rec_at_low, spec_at_low = compute_binary_metrics_at_threshold(val_labels, val_probs, t_low)
+  rec_at_high, spec_at_high = compute_binary_metrics_at_threshold(val_labels, val_probs, t_high)
+
+  return {
+      "val_samples_count": int(len(val_labels)),
+      "val_roc_auc": round(val_auc, 4),
+      "target_recall": target_recall,
+      "target_specificity": target_specificity,
+      "t_low": t_low,
+      "t_high": t_high,
+      "band_empty": band_empty,
+      "val_recall_at_t_low": rec_at_low,
+      "val_specificity_at_t_low": spec_at_low,
+      "val_recall_at_t_high": rec_at_high,
+      "val_specificity_at_t_high": spec_at_high,
+      "val_uncertain_referral_percentage": round(uncertain_pct, 2),
+  }
+
+
+def tune_thresholds(config_path="configs/densenet121.yaml", data_root=".", ckpt_dir=None, mask_mode="none", mask_ring=0.10):
   with open(config_path, "r") as f:
     cfg = yaml.safe_load(f)
 
   set_seed(cfg.get("seed", 42))
   device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-  print(f"[PneumoScan Threshold Tuning] Using device: {device}")
+  print(f"[PneumoScan Threshold Tuning] Using device: {device} | mask_mode: {mask_mode} (ring: {mask_ring})")
 
   manifest_path = cfg["dataset"]["manifest_path"]
   if not os.path.exists(manifest_path):
@@ -88,13 +190,24 @@ def tune_thresholds(config_path="configs/densenet121.yaml", data_root=".", ckpt_
       img_size=cfg["dataset"]["img_size"],
       crop_margin=cfg["dataset"]["crop_margin"],
       clahe_clip=cfg["dataset"]["clahe_clip"],
+      mask_mode=mask_mode,
+      mask_ring=mask_ring,
   )
   val_loader = DataLoader(val_ds, batch_size=cfg["training"]["batch_size"], shuffle=False, num_workers=0)
 
-  if ckpt_dir is not None:
-    weights_path = os.path.join(ckpt_dir, "best_densenet.pth")
+  if mask_mode != "none":
+    if ckpt_dir is not None:
+      weights_path = os.path.join(ckpt_dir, f"best_densenet_{mask_mode}.pth")
+    else:
+      weights_path = f"models/best_densenet_{mask_mode}.pth"
+    output_path = f"results/audit_{mask_mode}_thresholds.json"
   else:
-    weights_path = cfg["model"].get("weights_path", "models/best_densenet.pth")
+    if ckpt_dir is not None:
+      weights_path = os.path.join(ckpt_dir, "best_densenet.pth")
+    else:
+      weights_path = cfg["model"].get("weights_path", "models/best_densenet.pth")
+    output_path = cfg["threshold_tuning"]["output_path"]
+
   if not os.path.exists(weights_path):
     print(f"[Notice] Custom weights not found at {weights_path}.")
     print("[Notice] Using ImageNet pretrained backbone for dry-run validation tuning.")
@@ -120,61 +233,25 @@ def tune_thresholds(config_path="configs/densenet121.yaml", data_root=".", ckpt_
   val_probs = np.array(val_probs)
   val_labels = np.array(val_labels)
 
-  val_auc = float(roc_auc_score(val_labels, val_probs))
-  fpr, tpr, thresholds = roc_curve(val_labels, val_probs)
-
   target_recall = float(cfg["threshold_tuning"]["target_recall"])
   target_specificity = float(cfg["threshold_tuning"]["target_specificity"])
 
-  # 1. Solve for T_low to guarantee validation Sensitivity >= target_recall
-  # As threshold decreases, sensitivity increases.
-  # We want the highest threshold where recall >= target_recall
-  valid_recall_indices = np.where(tpr >= target_recall)[0]
-  if len(valid_recall_indices) > 0:
-    t_low = float(thresholds[valid_recall_indices[0]])
-  else:
-    t_low = 0.20
-
-  # 2. Solve for T_high to guarantee validation Specificity >= target_specificity
-  # Specificity = 1 - FPR. We want FPR <= (1 - target_specificity)
-  target_max_fpr = 1.0 - target_specificity
-  valid_spec_indices = np.where(fpr <= target_max_fpr)[0]
-  if len(valid_spec_indices) > 0:
-    t_high = float(thresholds[valid_spec_indices[-1]])
-  else:
-    t_high = 0.80
-
-  # Ensure t_low < t_high
-  if t_low >= t_high:
-    print(f"[Warning] Inverted thresholds: t_low={t_low:.4f}, t_high={t_high:.4f}. Normalizing band.")
-    midpoint = (t_low + t_high) / 2.0
-    t_low = min(t_low, midpoint - 0.05)
-    t_high = max(t_high, midpoint + 0.05)
-
-  # Check validation stats in the three bands
-  uncertain_mask = (val_probs >= t_low) & (val_probs <= t_high)
-  uncertain_pct = float((uncertain_mask.sum() / len(val_probs)) * 100.0)
-
-  # Check actual recall on cases > T_low
-  # Predictions with p > T_low are flagged as pneumonia or referral
-  rule_out_correct = (val_probs[val_labels == 1] >= t_low).sum()
-  actual_val_recall = float(rule_out_correct / (val_labels == 1).sum())
+  tuning_result = derive_thresholds(
+      val_labels,
+      val_probs,
+      target_recall=target_recall,
+      target_specificity=target_specificity,
+  )
 
   result = {
       "timestamp": datetime.now().isoformat(),
       "model_name": cfg["model"]["name"],
       "weights_path": weights_path,
-      "val_samples_count": int(len(val_df)),
-      "val_roc_auc": round(val_auc, 4),
-      "target_recall": target_recall,
-      "actual_val_recall_at_t_low": round(actual_val_recall, 4),
-      "target_specificity": target_specificity,
-      "t_low": round(t_low, 4),
-      "t_high": round(t_high, 4),
-      "val_uncertain_referral_percentage": round(uncertain_pct, 2),
+      "mask_mode": mask_mode,
+      "mask_ring": mask_ring,
+      **tuning_result,
   }
 
-  output_path = cfg["threshold_tuning"]["output_path"]
   os.makedirs(os.path.dirname(output_path), exist_ok=True)
   with open(output_path, "w") as f:
     json.dump(result, f, indent=2)
@@ -189,5 +266,13 @@ if __name__ == "__main__":
   parser.add_argument("--config", type=str, default="configs/densenet121.yaml")
   parser.add_argument("--data_root", type=str, default=".")
   parser.add_argument("--ckpt_dir", type=str, default=None)
+  parser.add_argument("--mask_mode", type=str, default="none", choices=["none", "border_only", "center_only"])
+  parser.add_argument("--mask_ring", type=float, default=0.10)
   args = parser.parse_args()
-  tune_thresholds(args.config, data_root=args.data_root, ckpt_dir=args.ckpt_dir)
+  tune_thresholds(
+      args.config,
+      data_root=args.data_root,
+      ckpt_dir=args.ckpt_dir,
+      mask_mode=args.mask_mode,
+      mask_ring=args.mask_ring,
+  )

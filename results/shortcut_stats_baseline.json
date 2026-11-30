@@ -1,0 +1,21 @@
+{
+  "timestamp": "2026-11-30T20:58:51.703235",
+  "description": "Linear Logistic Regression shortcut baseline trained strictly on simple non-deep-learning image statistics",
+  "feature_dimensions": 34,
+  "sample_counts": {
+    "train": 4037,
+    "val": 858,
+    "test": 961
+  },
+  "whole_image_baseline": {
+    "tuned_hyperparameter_C": 10000.0,
+    "val_roc_auc": 0.863,
+    "test_roc_auc": 0.8624
+  },
+  "outer_10pct_border_ring_baseline": {
+    "tuned_hyperparameter_C": 1000.0,
+    "val_roc_auc": 0.8487,
+    "test_roc_auc": 0.8306
+  },
+  "densenet121_reference_test_roc_auc": 0.9967
+}

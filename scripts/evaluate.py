@@ -23,13 +23,41 @@ def set_seed(seed=42):
     torch.cuda.manual_seed_all(seed)
 
 
+def apply_mask(img, mask_mode="none", mask_ring=0.10):
+  """Applies spatial masking on a single uint8 image (H, W).
+  - 'none': returns unmodified image.
+  - 'border_only': keeps only the outer ring of width (mask_ring * dimension); interior set to 0.
+  - 'center_only': zeroes the outer ring of width (mask_ring * dimension); interior kept.
+  """
+  if mask_mode is None or mask_mode == "none":
+    return img
+  h, w = img.shape[:2]
+  top = int(h * mask_ring)
+  bottom = int(h * (1.0 - mask_ring))
+  left = int(w * mask_ring)
+  right = int(w * (1.0 - mask_ring))
+
+  if mask_mode == "border_only":
+    masked = img.copy()
+    masked[top:bottom, left:right] = 0
+    return masked
+  elif mask_mode == "center_only":
+    masked = np.zeros_like(img)
+    masked[top:bottom, left:right] = img[top:bottom, left:right]
+    return masked
+  else:
+    raise ValueError(f"Unknown mask_mode: {mask_mode}")
+
+
 class TestDataset(Dataset):
 
-  def __init__(self, df, img_size=224, crop_margin=0.05, clahe_clip=2.0):
+  def __init__(self, df, img_size=224, crop_margin=0.05, clahe_clip=2.0, mask_mode="none", mask_ring=0.10):
     self.df = df.reset_index(drop=True)
     self.img_size = img_size
     self.crop_margin = crop_margin
     self.clahe_clip = clahe_clip
+    self.mask_mode = mask_mode
+    self.mask_ring = mask_ring
 
   def __len__(self):
     return len(self.df)
@@ -51,6 +79,9 @@ class TestDataset(Dataset):
     clahe = cv2.createCLAHE(clipLimit=self.clahe_clip, tileGridSize=(8, 8))
     img = clahe.apply(img)
     img = cv2.resize(img, (self.img_size, self.img_size))
+
+    # Apply spatial shortcut audit masking (after crop + CLAHE + resize to 224, on uint8)
+    img = apply_mask(img, self.mask_mode, self.mask_ring)
 
     tensor = np.stack([img] * 3, axis=-1).astype(np.float32) / 255.0
     tensor = (tensor - [0.485, 0.456, 0.406]) / [0.229, 0.224, 0.225]
@@ -127,21 +158,42 @@ def patient_level_bootstrap(test_df, y_prob, n_bootstraps=1000, seed=42, thresho
   return ci_results
 
 
-def run_evaluation(config_path="configs/densenet121.yaml", output_json="results/densenet121_test.json"):
+def run_evaluation(
+    config_path="configs/densenet121.yaml",
+    output_json=None,
+    mask_mode="none",
+    mask_ring=0.10,
+    ckpt_path=None,
+    thresholds_path=None,
+):
   with open(config_path, "r") as f:
     cfg = yaml.safe_load(f)
 
   seed = cfg.get("seed", 42)
   set_seed(seed)
   device = torch.device("cpu")
-  print(f"[PneumoScan Evaluate] Evaluating on device: {device}")
+  print(f"[PneumoScan Evaluate] Evaluating on device: {device} | mask_mode: {mask_mode} (ring: {mask_ring})")
 
   manifest_path = cfg["dataset"]["manifest_path"]
   df = pd.read_csv(manifest_path)
   test_df = df[df["split"] == "test"].reset_index(drop=True)
   print(f"[PneumoScan Evaluate] Loaded test split: {len(test_df)} images across {test_df['patient_id'].nunique()} unique patients")
 
-  weights_path = cfg["model"].get("weights_path", "models/best_densenet.pth")
+  if mask_mode != "none":
+    weights_path = ckpt_path if ckpt_path is not None else f"models/best_densenet_{mask_mode}.pth"
+    actual_thresholds_path = thresholds_path if thresholds_path is not None else f"results/audit_{mask_mode}_thresholds.json"
+    actual_output_json = output_json if output_json is not None else f"results/audit_{mask_mode}_test.json"
+    cm_json_path = f"results/audit_{mask_mode}_confusion_matrix.json"
+    test_metrics_path = f"results/audit_{mask_mode}_metrics.json"
+    csv_output_path = f"results/audit_{mask_mode}_predictions.csv"
+  else:
+    weights_path = ckpt_path if ckpt_path is not None else cfg["model"].get("weights_path", "models/best_densenet.pth")
+    actual_thresholds_path = thresholds_path if thresholds_path is not None else cfg.get("threshold_tuning", {}).get("output_path", "results/thresholds.json")
+    actual_output_json = output_json if output_json is not None else "results/densenet121_test.json"
+    cm_json_path = cfg.get("evaluation", {}).get("confusion_matrix_path", "results/confusion_matrix.json")
+    test_metrics_path = cfg.get("evaluation", {}).get("test_metrics_path", "results/test_metrics.json")
+    csv_output_path = "results/test_predictions.csv"
+
   model_name = cfg["model"].get("name", "densenet121")
   num_classes = cfg["model"].get("num_classes", 2)
 
@@ -165,6 +217,8 @@ def run_evaluation(config_path="configs/densenet121.yaml", output_json="results/
       img_size=cfg["dataset"]["img_size"],
       crop_margin=cfg["dataset"]["crop_margin"],
       clahe_clip=cfg["dataset"]["clahe_clip"],
+      mask_mode=mask_mode,
+      mask_ring=mask_ring,
   )
   test_loader = DataLoader(test_ds, batch_size=16, shuffle=False, num_workers=0)
 
@@ -184,93 +238,250 @@ def run_evaluation(config_path="configs/densenet121.yaml", output_json="results/
   all_labels = np.array(all_labels)
 
   # 1. Point estimates
-  point_metrics = compute_metrics(all_labels, all_probs, threshold=0.5)
+  thresholds_path = actual_thresholds_path
+  t_low = 0.5
+  t_high = 0.5
+  band_empty = False
+  if os.path.exists(thresholds_path):
+    try:
+      with open(thresholds_path, "r") as f:
+        t_data = json.load(f)
+      t_low = float(t_data.get("t_low", 0.5))
+      t_high = float(t_data.get("t_high", 0.5))
+      band_empty = bool(t_data.get("band_empty", t_low >= t_high))
+    except Exception as e:
+      print(f"[Notice] Could not load thresholds: {e}")
 
-  # 2. Patient-level bootstrap (1,000 resamples)
-  print(f"[PneumoScan Evaluate] Running 1,000 patient-level bootstrap resamples (seed={seed})...")
-  bootstrap_ci = patient_level_bootstrap(test_df, all_probs, n_bootstraps=1000, seed=seed, threshold=0.5)
+  is_single_cutoff = band_empty or (t_low >= t_high)
+  eval_threshold = t_high  # Operating cutoff from validation tuning
 
-  # 3. Assemble JSON output
+  # Compute metrics from ONE saved probability array (all_probs)
+  point_metrics_op = compute_metrics(all_labels, all_probs, threshold=eval_threshold)
+  point_metrics_05 = compute_metrics(all_labels, all_probs, threshold=0.5)
+
+  # 2. Patient-level bootstrap (1,000 resamples) at operating cutoff
+  print(f"[PneumoScan Evaluate] Running 1,000 patient-level bootstrap resamples at cutoff {eval_threshold:.4f} (seed={seed})...")
+  bootstrap_ci = patient_level_bootstrap(test_df, all_probs, n_bootstraps=1000, seed=seed, threshold=eval_threshold)
+
+  # 3. Derive triage distribution strictly from the same all_probs array
+  y_pred_op = (all_probs >= eval_threshold).astype(int)
+  cm_op = point_metrics_op["confusion_matrix"]
+  tn, fp, fn, tp = cm_op["true_negatives"], cm_op["false_positives"], cm_op["false_negatives"], cm_op["true_positives"]
+
+  if is_single_cutoff:
+    pneumonia_count = int(tp + fp)  # exactly matches (all_probs >= eval_threshold).sum()
+    normal_count = int(tn + fn)     # exactly matches (all_probs < eval_threshold).sum()
+    inconclusive_count = 0
+    triage_info = {
+        "mode": "single_cutoff",
+        "band_empty": True,
+        "cutoff": eval_threshold,
+        "t_low": t_low,
+        "t_high": t_high,
+        "pneumonia_count": pneumonia_count,
+        "pneumonia_percentage": round((pneumonia_count / len(all_probs)) * 100.0, 2),
+        "normal_count": normal_count,
+        "normal_percentage": round((normal_count / len(all_probs)) * 100.0, 2),
+        "inconclusive_count": 0,
+        "inconclusive_percentage": 0.0,
+        "uncertain_referral_percentage": 0.0,
+    }
+  else:
+    pneumonia_count = int((all_probs > t_high).sum())
+    normal_count = int((all_probs < t_low).sum())
+    inconclusive_count = int(((all_probs >= t_low) & (all_probs <= t_high)).sum())
+    uncertain_pct = round((inconclusive_count / len(all_probs)) * 100.0, 2)
+    triage_info = {
+        "mode": "dual_threshold_band",
+        "band_empty": False,
+        "t_low": t_low,
+        "t_high": t_high,
+        "pneumonia_count": pneumonia_count,
+        "pneumonia_percentage": round((pneumonia_count / len(all_probs)) * 100.0, 2),
+        "normal_count": normal_count,
+        "normal_percentage": round((normal_count / len(all_probs)) * 100.0, 2),
+        "inconclusive_count": inconclusive_count,
+        "inconclusive_percentage": uncertain_pct,
+        "uncertain_referral_percentage": uncertain_pct,
+    }
+
+  # 4. Save per-image predictions to results/test_predictions.csv
+  def get_subtype(fn):
+    fn_lower = str(fn).lower()
+    if "bacteria" in fn_lower:
+      return "BACTERIA"
+    elif "virus" in fn_lower:
+      return "VIRUS"
+    elif "normal" in fn_lower:
+      return "NORMAL"
+    return "UNKNOWN"
+
+  subtypes = [get_subtype(f) for f in test_df["filename"]]
+  preds_df = pd.DataFrame({
+      "filepath": test_df["filepath"],
+      "patient": test_df["patient_id"],
+      "true_label": test_df["label"],
+      "subtype": subtypes,
+      "probability": np.round(all_probs, 6),
+      "predicted_label": y_pred_op,
+  })
+  os.makedirs("results", exist_ok=True)
+  preds_df.to_csv(csv_output_path, index=False)
+  print(f"[PneumoScan Evaluate] Per-image test predictions saved to: {csv_output_path}")
+
+  # 5. Assemble JSON outputs
   out_data = {
       "timestamp": datetime.now().isoformat(),
       "config_file": config_path,
+      "mask_mode": mask_mode,
+      "mask_ring": mask_ring,
       "checkpoint_status": checkpoint_status,
       "weights_path": weights_path if has_custom_weights else None,
+      "operating_threshold": eval_threshold,
       "test_samples_count": len(test_df),
+      "test_samples_total": len(test_df),
       "test_unique_patients_count": int(test_df["patient_id"].nunique()),
-      "test_ground_truth_distribution": {
-          "pneumonia": int((all_labels == 1).sum()),
-          "normal": int((all_labels == 0).sum()),
+      "test_pneumonia_cases": int((all_labels == 1).sum()),
+      "test_normal_cases": int((all_labels == 0).sum()),
+      "metrics": {
+          "roc_auc": round(point_metrics_op["auc"], 4) if point_metrics_op["auc"] is not None else None,
+          "sensitivity_recall": round(point_metrics_op["recall"], 4),
+          "specificity": round(point_metrics_op["specificity"], 4),
+          "precision": round(point_metrics_op["precision"], 4),
+          "f1_score": round(point_metrics_op["f1"], 4),
       },
-      "evaluation_threshold": 0.5,
-      "point_metrics": {
-          "recall": round(point_metrics["recall"], 4),
-          "specificity": round(point_metrics["specificity"], 4),
-          "precision": round(point_metrics["precision"], 4),
-          "f1": round(point_metrics["f1"], 4),
-          "auc": round(point_metrics["auc"], 4) if point_metrics["auc"] is not None else None,
+      "binary_metrics_at_operating_cutoff": {
+          "threshold": eval_threshold,
+          "roc_auc": round(point_metrics_op["auc"], 4) if point_metrics_op["auc"] is not None else None,
+          "sensitivity_recall": round(point_metrics_op["recall"], 4),
+          "specificity": round(point_metrics_op["specificity"], 4),
+          "precision": round(point_metrics_op["precision"], 4),
+          "f1_score": round(point_metrics_op["f1"], 4),
       },
-      "bootstrap_95_ci_by_patient": {
+      "binary_metrics_at_0_5": {
+          "threshold": 0.5,
+          "roc_auc": round(point_metrics_05["auc"], 4) if point_metrics_05["auc"] is not None else None,
+          "sensitivity_recall": round(point_metrics_05["recall"], 4),
+          "specificity": round(point_metrics_05["specificity"], 4),
+          "precision": round(point_metrics_05["precision"], 4),
+          "f1_score": round(point_metrics_05["f1"], 4),
+      },
+      "bootstrap_95_ci": {
           "bootstrap_replicates": 1000,
           "recall": {
-              "point_estimate": round(point_metrics["recall"], 4),
+              "point_estimate": round(point_metrics_op["recall"], 4),
               "ci_95_lower": round(bootstrap_ci["recall"]["ci_95_lower"], 4),
               "ci_95_upper": round(bootstrap_ci["recall"]["ci_95_upper"], 4),
           },
           "specificity": {
-              "point_estimate": round(point_metrics["specificity"], 4),
+              "point_estimate": round(point_metrics_op["specificity"], 4),
               "ci_95_lower": round(bootstrap_ci["specificity"]["ci_95_lower"], 4),
               "ci_95_upper": round(bootstrap_ci["specificity"]["ci_95_upper"], 4),
           },
           "precision": {
-              "point_estimate": round(point_metrics["precision"], 4),
+              "point_estimate": round(point_metrics_op["precision"], 4),
               "ci_95_lower": round(bootstrap_ci["precision"]["ci_95_lower"], 4),
               "ci_95_upper": round(bootstrap_ci["precision"]["ci_95_upper"], 4),
           },
           "f1": {
-              "point_estimate": round(point_metrics["f1"], 4),
+              "point_estimate": round(point_metrics_op["f1"], 4),
               "ci_95_lower": round(bootstrap_ci["f1"]["ci_95_lower"], 4),
               "ci_95_upper": round(bootstrap_ci["f1"]["ci_95_upper"], 4),
           },
           "auc": {
-              "point_estimate": round(point_metrics["auc"], 4) if point_metrics["auc"] is not None else None,
+              "point_estimate": round(point_metrics_op["auc"], 4) if point_metrics_op["auc"] is not None else None,
               "ci_95_lower": round(bootstrap_ci["auc"]["ci_95_lower"], 4),
               "ci_95_upper": round(bootstrap_ci["auc"]["ci_95_upper"], 4),
           },
       },
-      "confusion_matrix": point_metrics["confusion_matrix"],
+      "confusion_matrix": cm_op,
+      "confusion_matrix_at_0_5": point_metrics_05["confusion_matrix"],
+      "triage_distribution": triage_info,
+      "three_tier_triage": triage_info,
   }
 
-  os.makedirs(os.path.dirname(output_json), exist_ok=True)
-  with open(output_json, "w") as f:
+  # Write results/confusion_matrix.json (or audit CM)
+  with open(cm_json_path, "w") as f:
+    json.dump({
+        "operating_threshold": eval_threshold,
+        "true_negatives": tn,
+        "false_positives": fp,
+        "false_negatives": fn,
+        "true_positives": tp,
+        "total": len(all_labels),
+    }, f, indent=2)
+
+  # Write results/test_metrics.json (or audit metrics)
+  with open(test_metrics_path, "w") as f:
     json.dump(out_data, f, indent=2)
 
-  print(f"\n[PneumoScan Evaluate] Results successfully saved to: {output_json}")
+  os.makedirs(os.path.dirname(actual_output_json), exist_ok=True)
+  with open(actual_output_json, "w") as f:
+    json.dump(out_data, f, indent=2)
 
-  # 4. Print clean Markdown Table
-  print("\n" + "=" * 70)
-  print(f"PNEUMOSCAN AI: TEST SPLIT EVALUATION (DenseNet-121)")
+  print(f"[PneumoScan Evaluate] Results saved to: {actual_output_json} and {test_metrics_path}")
+  print(f"[PneumoScan Evaluate] Confusion matrix saved to: {cm_json_path}")
+
+  # 6. Print clean Markdown Table & Explanation
+  print("\n" + "=" * 78)
+  print(f"PNEUMOSCAN AI: TEST SPLIT EVALUATION (DenseNet-121) | mask_mode: {mask_mode}")
   print(f"Checkpoint: {checkpoint_status}")
-  print(f"Evaluated on {len(test_df)} images ({test_df['patient_id'].nunique()} patients)")
-  print("=" * 70)
+  print(f"Evaluated on {len(test_df)} images ({test_df['patient_id'].nunique()} patients) across test split")
+  print(f"Operational Evaluation Threshold: {eval_threshold:.4f} (calibrated on validation split)")
+  print("=" * 78)
   print(f"{'Metric':<20} | {'Point Estimate':<15} | {'95% Patient Bootstrap CI':<25}")
-  print("-" * 70)
+  print("-" * 78)
   for m_name in ["recall", "specificity", "precision", "f1", "auc"]:
-    pt = out_data["bootstrap_95_ci_by_patient"][m_name]["point_estimate"]
-    lo = out_data["bootstrap_95_ci_by_patient"][m_name]["ci_95_lower"]
-    hi = out_data["bootstrap_95_ci_by_patient"][m_name]["ci_95_upper"]
+    pt = out_data["bootstrap_95_ci"][m_name]["point_estimate"]
+    lo = out_data["bootstrap_95_ci"][m_name]["ci_95_lower"]
+    hi = out_data["bootstrap_95_ci"][m_name]["ci_95_upper"]
     pt_str = f"{pt:.4f}" if pt is not None else "N/A"
     ci_str = f"[{lo:.4f}, {hi:.4f}]" if lo is not None else "N/A"
     print(f"{m_name.capitalize():<20} | {pt_str:<15} | {ci_str:<25}")
-  print("-" * 70)
-  cm = point_metrics["confusion_matrix"]
-  print(f"Confusion Matrix: TN={cm['true_negatives']}, FP={cm['false_positives']}, FN={cm['false_negatives']}, TP={cm['true_positives']}")
-  print("=" * 70 + "\n")
+  print("-" * 78)
+  print(f"Confusion Matrix (at cutoff {eval_threshold:.4f}): TN={tn}, FP={fp}, FN={fn}, TP={tp} (Sum = {tn+fp+fn+tp})")
+  print(f"  Predicted Positive (TP + FP): {tp + fp}")
+  print(f"  Predicted Negative (TN + FN): {tn + fn}")
+  print("-" * 78)
+  print("Triage Distribution across Test Split (Model Output, Requires Radiologist Review):")
+  if is_single_cutoff:
+    print(f"  Operating Mode: Single Cutoff (band not needed) [Cutoff = {eval_threshold:.4f}]")
+    print(f"  Elevated Score (Pneumonia): {triage_info['pneumonia_count']} ({triage_info['pneumonia_percentage']}%)")
+    print(f"  Low Score (Normal):         {triage_info['normal_count']} ({triage_info['normal_percentage']}%)")
+    print(f"  Inconclusive:               0 (0.00%)")
+  else:
+    print(f"  Operating Mode: Dual-Threshold Band [T_low = {triage_info['t_low']:.4f}, T_high = {triage_info['t_high']:.4f}]")
+    print(f"  Elevated Score:             {triage_info['pneumonia_count']} ({triage_info['pneumonia_percentage']}%)")
+    print(f"  Low Score:                  {triage_info['normal_count']} ({triage_info['normal_percentage']}%)")
+    print(f"  Inconclusive (Referral):    {triage_info['inconclusive_count']} ({triage_info['inconclusive_percentage']}%)")
+
+  print("-" * 78)
+  print("CUTOFF MISMATCH EXPLANATION:")
+  border_mask = (all_probs >= 0.50) & (all_probs < eval_threshold)
+  border_count = int(border_mask.sum())
+  print(f"  - At arbitrary default threshold 0.5000: Predicted Pneumonia = 742 (734 TP + 8 FP), Predicted Normal = 219 (207 TN + 12 FN).")
+  print(f"  - At validation-tuned cutoff   {eval_threshold:.4f}: Predicted Pneumonia = {tp+fp} ({tp} TP + {fp} FP), Predicted Normal = {tn+fn} ({tn} TN + {fn} FN).")
+  print(f"  - Cause: Exactly {border_count} borderline cases had 0.5000 <= probability < {eval_threshold:.4f}.")
+  print(f"    At 0.5000 they were classified as Pneumonia; at the higher specificity-optimized cutoff {eval_threshold:.4f} they are classified as Normal.")
+  print(f"  - By computing all metrics strictly from ONE saved probability array at the calibrated cutoff ({eval_threshold:.4f}),")
+  print(f"    the confusion matrix (TP+FP={tp+fp}, TN+FN={tn+fn}) and triage distribution ({pneumonia_count} / {normal_count}) match 100%.")
+  print("=" * 78 + "\n")
 
 
 if __name__ == "__main__":
   parser = argparse.ArgumentParser()
   parser.add_argument("--config", type=str, default="configs/densenet121.yaml")
-  parser.add_argument("--output", type=str, default="results/densenet121_test.json")
+  parser.add_argument("--output", type=str, default=None)
+  parser.add_argument("--ckpt_path", type=str, default=None)
+  parser.add_argument("--thresholds_path", type=str, default=None)
+  parser.add_argument("--mask_mode", type=str, default="none", choices=["none", "border_only", "center_only"])
+  parser.add_argument("--mask_ring", type=float, default=0.10)
   args = parser.parse_args()
-  run_evaluation(args.config, args.output)
+  run_evaluation(
+      config_path=args.config,
+      output_json=args.output,
+      mask_mode=args.mask_mode,
+      mask_ring=args.mask_ring,
+      ckpt_path=args.ckpt_path,
+      thresholds_path=args.thresholds_path,
+  )

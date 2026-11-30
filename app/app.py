@@ -39,6 +39,7 @@ def load_results_json(filepath):
 
 thresholds_data = load_results_json("results/thresholds.json")
 test_metrics_data = load_results_json("results/test_metrics.json")
+confusion_matrix_data = load_results_json("results/confusion_matrix.json")
 latency_data = load_results_json("results/latency_benchmark.json")
 
 # ----------------- SIDEBAR -----------------
@@ -60,23 +61,38 @@ with st.sidebar:
     t_low_default = 0.25
     t_high_default = 0.75
 
-  st.markdown("**Dual-Threshold Band**")
-  t_low = st.slider(
-      "T_low (Rule-out Normal)",
-      0.01,
-      0.49,
-      t_low_default,
-      0.01,
-      help="Scores below this threshold are triaged as Normal.",
-  )
-  t_high = st.slider(
-      "T_high (Rule-in Pneumonia)",
-      0.51,
-      0.99,
-      t_high_default,
-      0.01,
-      help="Scores above this threshold are triaged as Pneumonia.",
-  )
+  band_empty = bool((thresholds_data and thresholds_data.get("band_empty", False)) or (t_low_default >= t_high_default))
+
+  if band_empty:
+    st.info("ℹ️ **Dual-threshold band not needed**\nModel meets sensitivity and specificity targets at a single cutoff.")
+    cutoff = st.slider(
+        "Operational Cutoff (Pneumonia vs Normal)",
+        0.01,
+        0.99,
+        float(t_low_default),
+        0.01,
+        help="Single cutoff meeting both sensitivity and specificity targets.",
+    )
+    t_low = cutoff
+    t_high = cutoff
+  else:
+    st.markdown("**Dual-Threshold Band**")
+    t_low = st.slider(
+        "T_low (Rule-out Normal)",
+        0.01,
+        0.49,
+        min(max(float(t_low_default), 0.01), 0.49),
+        0.01,
+        help="Scores below this threshold are triaged as Normal.",
+    )
+    t_high = st.slider(
+        "T_high (Rule-in Pneumonia)",
+        0.51,
+        0.99,
+        min(max(float(t_high_default), 0.51), 0.99),
+        0.01,
+        help="Scores above this threshold are triaged as Pneumonia.",
+    )
 
   st.markdown("---")
   st.subheader("🧪 Live Presentation Demo Pack")
@@ -107,10 +123,11 @@ engine.t_low = t_low
 engine.t_high = t_high
 
 # ----------------- MAIN VIEW -----------------
+engine.show_ui_banners()
 col_title, col_stat = st.columns([3, 1])
 with col_title:
-  st.title("🫁 PneumoScan AI: Explainable Chest X-Ray Triage")
-  st.write("Lightweight, explainable deep learning screening aid detecting pneumonia opacities and localizing pathology via Grad-CAM++.")
+  st.title("🫁 PneumoScan AI: Assistive Chest Radiograph Screening")
+  st.write("Assistive deep learning screening aid. All results are model outputs requiring licensed radiologist review; does not provide clinical diagnosis.")
 with col_stat:
   if latency_data:
     st.markdown(
@@ -135,7 +152,7 @@ with col_stat:
         unsafe_allow_html=True,
     )
 
-st.warning("⚠️ **ASSISTIVE SCREENING AID:** This system is designed as a second-opinion triage filter for rural and resource-constrained clinics. It is not an automated replacement for a licensed radiologist's formal diagnosis.")
+st.warning("⚠️ **ASSISTIVE SCREENING AID (RESEARCH TOOL):** All classifications, probabilities, and saliency maps represent model output only; requires licensed radiologist review. This system does not detect specific pathology, verify anatomical clearance, or substitute for a registered physician's formal clinical diagnosis.")
 
 # Upload Area
 file_bytes = None
@@ -167,13 +184,14 @@ if file_bytes is not None:
   st.markdown("---")
 
   # Triage Result Row
+  band_disp = results.get("operating_band_display", f"Operating Band: T_low={engine.t_low:.3f}, T_high={engine.t_high:.3f}")
   res_col1, res_col2, res_col3 = st.columns([1.5, 1, 1])
   with res_col1:
     st.markdown(
         f"""
             <div style="background: {results['color']}22; border: 2px solid {results['color']}; padding: 16px; border-radius: 10px; text-align: center;">
                 <span style="font-size: 1.3rem; font-weight: 800; color: {results['color']};">{results['badge']}</span><br>
-                <span style="font-size: 0.85rem; color: #cbd5e1;">Operating Band: T_low={engine.t_low:.3f}, T_high={engine.t_high:.3f}</span>
+                <span style="font-size: 0.85rem; color: #cbd5e1;">{band_disp}</span>
             </div>
             """,
         unsafe_allow_html=True,
@@ -191,11 +209,11 @@ if file_bytes is not None:
         help="End-to-end CPU time including Grad-CAM++ computation and heatmap rendering.",
     )
 
-  st.info(f"**Clinical Recommendation:** {results['recommendation']}")
+  st.info(f"**Model Output Notice (Requires Radiologist Review):** {results['recommendation']}")
 
   # Visualizer
-  st.subheader("🔍 Explainable AI: Grad-CAM++ Pulmonary Focus")
-  st.caption("Drag the interactive divider to inspect which radiographic features influenced the neural network's triage.")
+  st.subheader("🔍 Explainable AI: Grad-CAM++ Feature Attribution")
+  st.caption("Drag the interactive divider to inspect which radiographic features influenced the neural network's probability score.")
 
   img_orig = Image.fromarray(results["original_image"])
   img_overlay = Image.fromarray(results["overlay_image"])
@@ -212,12 +230,12 @@ if file_bytes is not None:
     )
   with col_info:
     st.markdown("### 📋 Interpretability Audit")
-    if results["tier"] == "PNEUMONIA_DETECTED":
-      st.error("🔴 **Pathology Focus Detected**\nWarm zones (red/orange) correspond to regions of consolidation, air bronchograms, or hazy alveolar infiltrates.")
-    elif results["tier"] == "NORMAL":
-      st.success("🟢 **Bilateral Aeration Intact**\nHeatmap displays diffuse, low-amplitude background activations across clear lung volumes without focal density.")
+    if results["tier"] in ["PNEUMONIA_DETECTED", "ELEVATED_SCORE"]:
+      st.error("🔴 **Elevated Feature Attribution (Model output, requires radiologist review)**\nWarm zones (red/orange) highlight image regions that contributed most heavily to the elevated pneumonia probability score. Does not confirm biological consolidation or infiltrates; requires specialist review.")
+    elif results["tier"] in ["NORMAL", "LOW_SCORE"]:
+      st.success("🟢 **Low Feature Attribution (Model output, requires radiologist review)**\nModel activations are distributed without localized focal regions driving an elevated score. Does not rule out pathology; requires standard radiologist review.")
     else:
-      st.warning("🟡 **Equivocal Opacity**\nActivations hover in the indeterminate band; manual verification of bronchovascular markings is mandatory.")
+      st.warning("🟡 **Borderline Attribution (Model output, requires radiologist review)**\nActivations hover in the indeterminate range. Priority radiologist review and clinical correlation required.")
 
     st.markdown(f"""
         **System Provenance:**
@@ -230,30 +248,40 @@ if file_bytes is not None:
   st.markdown("---")
   st.subheader("📊 Official Evaluation Benchmarks (Computed from Test Split)")
   if test_metrics_data:
-    b_metrics = test_metrics_data["binary_metrics_at_0_5"]
-    cm = test_metrics_data["confusion_matrix_at_0_5"]
-    triage_stats = test_metrics_data["three_tier_triage"]
+    b_metrics = test_metrics_data.get("metrics", test_metrics_data.get("binary_metrics_at_operating_cutoff", test_metrics_data.get("binary_metrics_at_0_5", {})))
+    cm = confusion_matrix_data if confusion_matrix_data else test_metrics_data.get("confusion_matrix", {})
+    triage_stats = test_metrics_data.get("triage_distribution", test_metrics_data.get("three_tier_triage", {}))
 
     m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric("Test ROC-AUC", f"{b_metrics['roc_auc']:.4f}")
-    m2.metric("Sensitivity (Recall)", f"{b_metrics['sensitivity_recall']*100:.2f}%")
-    m3.metric("Specificity", f"{b_metrics['specificity']*100:.2f}%")
-    m4.metric("Precision", f"{b_metrics['precision']*100:.2f}%")
-    m5.metric("F1-Score", f"{b_metrics['f1_score']:.4f}")
+    m1.metric("Test ROC-AUC", f"{b_metrics.get('roc_auc', 0.0):.4f}")
+    m2.metric("Sensitivity (Recall)", f"{b_metrics.get('sensitivity_recall', 0.0)*100:.2f}%")
+    m3.metric("Specificity", f"{b_metrics.get('specificity', 0.0)*100:.2f}%")
+    m4.metric("Precision", f"{b_metrics.get('precision', 0.0)*100:.2f}%")
+    m5.metric("F1-Score", f"{b_metrics.get('f1_score', 0.0):.4f}")
+
+    if cm:
+      op_t = cm.get("operating_threshold", cm.get("threshold", 0.5672))
+      st.markdown(
+          f"**Confusion Matrix (Operating Cutoff {op_t:.4f}):** "
+          f"TN = `{cm.get('true_negatives')}`, FP = `{cm.get('false_positives')}`, "
+          f"FN = `{cm.get('false_negatives')}`, TP = `{cm.get('true_positives')}` "
+          f"*(Total = {cm.get('true_negatives', 0) + cm.get('false_positives', 0) + cm.get('false_negatives', 0) + cm.get('true_positives', 0)})*"
+      )
 
     st.caption(
-        f"Evaluated on {test_metrics_data['test_samples_total']} independent test samples "
-        f"({test_metrics_data['test_pneumonia_cases']} Pneumonia, {test_metrics_data['test_normal_cases']} Normal) "
-        f"with 0% patient leakage. Tuned referral rate: {triage_stats['uncertain_referral_percentage']}%."
+        f"Evaluated on {test_metrics_data.get('test_samples_total', 961)} independent test samples "
+        f"({test_metrics_data.get('test_pneumonia_cases', 746)} Pneumonia, {test_metrics_data.get('test_normal_cases', 215)} Normal) "
+        f"with 0% patient leakage. Operating cutoff: {test_metrics_data.get('operating_threshold', 0.5672)}. "
+        f"Model output only; requires radiologist review."
     )
   else:
     st.info("No test set evaluation records found in `results/test_metrics.json`. Run `python scripts/evaluate.py` to populate.")
 
   # Download Report
   st.markdown("---")
-  st.subheader("📄 Clinical Summary Export")
+  st.subheader("📄 Model Output Summary Export")
   summary_text = f"""==================================================
-PNEUMOSCAN AI - RADIOLOGICAL TRIAGE SUMMARY REPORT
+PNEUMOSCAN AI - MODEL OUTPUT SUMMARY (REQUIRES RADIOLOGIST REVIEW)
 ==================================================
 Input Filename:      {filename}
 Model Backbone:      DenseNet-121
@@ -261,15 +289,15 @@ Weights Source:      {results['weights_source']}
 Thresholds Source:   {results['thresholds_source']}
 Single Run Latency:  {run_latency_ms:.1f} ms
 
-TRIAGE CLASSIFICATION: {results['badge']}
+MODEL OUTPUT: {results['badge']}
 Pneumonia Probability: {results['probability']*100:.2f}%
 Normal Probability:    {results['normal_probability']*100:.2f}%
 
-ACTIVE THRESHOLDS:
-- T_low  (Rule-out Normal):   {engine.t_low:.4f}
-- T_high (Rule-in Pneumonia): {engine.t_high:.4f}
+OPERATIONAL THRESHOLDS:
+- T_low:  {engine.t_low:.4f}
+- T_high: {engine.t_high:.4f}
 
-CLINICAL RECOMMENDATION:
+STATUS & RADIOLOGIST REVIEW NOTICE:
 {results['recommendation']}
 
 COMPUTED TEST SET METRICS (from results/test_metrics.json):
@@ -277,8 +305,9 @@ COMPUTED TEST SET METRICS (from results/test_metrics.json):
 
 DISCLAIMER:
 This screening aid was developed under SDG 3 (Good Health & Well-being)
-by the Department of CSE, RNSIT. It provides assistive prioritization
-and must be validated by a registered radiologist.
+by the Department of CSE, RNSIT. It produces assistive algorithmic model outputs
+only. It never provides clinical diagnosis, medical advice, or definitive
+radiological findings. Validation by a licensed radiologist is required.
 =================================================="""
 
   st.download_button(

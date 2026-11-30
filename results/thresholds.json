@@ -1,0 +1,17 @@
+{
+  "timestamp": "2026-11-21T15:52:23.688748",
+  "model_name": "densenet121",
+  "weights_path": "models/best_densenet.pth",
+  "val_samples_count": 858,
+  "val_roc_auc": 0.9959,
+  "target_recall": 0.95,
+  "target_specificity": 0.9,
+  "t_low": 0.5672,
+  "t_high": 0.5672,
+  "band_empty": true,
+  "val_recall_at_t_low": 0.9801,
+  "val_specificity_at_t_low": 0.9609,
+  "val_recall_at_t_high": 0.9801,
+  "val_specificity_at_t_high": 0.9609,
+  "val_uncertain_referral_percentage": 0.0
+}

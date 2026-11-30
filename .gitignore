@@ -1,6 +1,24 @@
+# Python environment & cache
 .venv/
 __pycache__/
 *.pyc
+*.pyo
+
+# Datasets & models
 data/chest_xray/
+*.pth
 models/*.pth
+
+# Results archives & distribution
+results/*.zip
+results/*.csv
+results/*.png
+results/error_analysis/
+results/gradcam_correct/
+results/synthetic_test/
+results/shortcut_features_cache.npz
+dist/
+
+# OS artifacts
 .DS_Store
+Thumbs.db

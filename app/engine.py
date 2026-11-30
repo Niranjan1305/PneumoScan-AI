@@ -34,16 +34,27 @@ class PneumoScanEngine:
 
     # 2. Read thresholds strictly from results/thresholds.json if present
     thresholds_path = "results/thresholds.json"
+    self.missing_thresholds = False
+    self.band_empty = False
     if os.path.exists(thresholds_path):
       with open(thresholds_path, "r") as f:
         t_data = json.load(f)
         self.t_low = float(t_data["t_low"])
         self.t_high = float(t_data["t_high"])
+        self.band_empty = bool(t_data.get("band_empty", self.t_low >= self.t_high))
         self.thresholds_source = thresholds_path
     else:
+      self.missing_thresholds = True
       self.t_low = 0.25
       self.t_high = 0.75
+      self.band_empty = False
       self.thresholds_source = "default_fallback (run scripts/tune_thresholds.py to update)"
+      print("\n" + "=" * 78)
+      print("🚨 [PNEUMOSCAN WARNING] MISSING THRESHOLDS FILE: results/thresholds.json")
+      print("   Using fallback uncalibrated thresholds [T_low=0.25, T_high=0.75].")
+      print("   Clinical triage sensitivity/specificity guarantees CANNOT be met.")
+      print("   Run 'python scripts/tune_thresholds.py' to calibrate thresholds.")
+      print("=" * 78 + "\n")
 
     # 3. Model weights
     weights_path = self.cfg["model"].get("weights_path", "models/best_densenet.pth")
@@ -51,6 +62,7 @@ class PneumoScanEngine:
     num_classes = self.cfg["model"].get("num_classes", 2)
 
     has_custom_weights = os.path.exists(weights_path)
+    self.missing_checkpoint = not has_custom_weights
     self.model = timm.create_model(
         model_name,
         pretrained=(not has_custom_weights),
@@ -61,6 +73,12 @@ class PneumoScanEngine:
       self.weights_source = weights_path
     else:
       self.weights_source = "ImageNet_pretrained_baseline"
+      print("\n" + "=" * 78)
+      print(f"🚨 [PNEUMOSCAN WARNING] MISSING TRAINED CHECKPOINT: {weights_path}")
+      print("   Using raw ImageNet pretrained weights with an untrained 2-class head.")
+      print("   Predictions and Grad-CAM++ maps will NOT be clinically accurate!")
+      print("   Train the model using 'python scripts/train.py' before deploying.")
+      print("=" * 78 + "\n")
 
     self.model.to(self.device)
     self.model.eval()
@@ -70,6 +88,37 @@ class PneumoScanEngine:
     self.gradients = None
     self.activations = None
     self._register_hooks()
+
+  def show_ui_banners(self):
+    """Renders visible warning banners in Streamlit UI if thresholds or weights are missing."""
+    try:
+      import streamlit as st
+      from streamlit.runtime.scriptrunner import get_script_run_ctx
+      if get_script_run_ctx() is None:
+        return
+
+      if self.missing_checkpoint:
+        st.error(
+            "🚨 **CRITICAL WARNING: Trained Model Checkpoint Missing!**\n\n"
+            f"Expected weights at `{self.cfg['model'].get('weights_path', 'models/best_densenet.pth')}` were not found. "
+            "PneumoScan is currently operating on an **untrained ImageNet baseline** with random classification weights. "
+            "Predictions and Grad-CAM++ saliency maps are **NOT clinically valid**. "
+            "Please train or provide the checkpoint before clinical triage."
+        )
+      if self.missing_thresholds:
+        st.warning(
+            "⚠️ **WARNING: Calibrated Thresholds Missing (`results/thresholds.json`)!**\n\n"
+            "Using uncalibrated default fallback thresholds `[T_low=0.25, T_high=0.75]`. "
+            "Operating bands have not been tuned against validation ROC curves. "
+            "Please run `python scripts/tune_thresholds.py` to establish calibrated thresholds."
+        )
+      elif self.t_low >= self.t_high or getattr(self, "band_empty", False):
+        st.info(
+            "ℹ️ **Dual-threshold band not needed:** Validation tuning determined that a single operating cutoff "
+            f"({self.t_high:.4f}) achieves both target recall and target specificity. Dual-threshold band is empty (`band_empty: true`)."
+        )
+    except Exception:
+      pass
 
   def _register_hooks(self):
 
@@ -160,21 +209,36 @@ class PneumoScanEngine:
       probs = F.softmax(logits, dim=1).cpu().numpy()[0]
       pneumonia_prob = float(probs[1])
 
-    if pneumonia_prob > self.t_high:
-      tier = "PNEUMONIA_DETECTED"
-      badge = "🔴 Pneumonia Detected"
-      color = "#ef4444"
-      recommendation = "High probability of pulmonary infiltrate/consolidation. Immediate radiologist referral recommended."
-    elif pneumonia_prob < self.t_low:
-      tier = "NORMAL"
-      badge = "🟢 Normal"
-      color = "#22c55e"
-      recommendation = "Clear lung parenchyma with no focal opacities detected. Routine outpatient follow-up."
+    is_single_cutoff = (self.t_low >= self.t_high) or getattr(self, "band_empty", False)
+
+    if is_single_cutoff:
+      # Single cutoff triage: NO Inconclusive / Uncertain tier
+      if pneumonia_prob >= self.t_high:
+        tier = "ELEVATED_SCORE"
+        badge = "🔴 Elevated Score (Model output, requires radiologist review)"
+        color = "#ef4444"
+        recommendation = "Model output indicates an elevated probability score above operating cutoff. Screening aid only; does not confirm clinical diagnosis or specific pathology. Requires radiologist review."
+      else:
+        tier = "LOW_SCORE"
+        badge = "🟢 Low Score (Model output, requires radiologist review)"
+        color = "#22c55e"
+        recommendation = "Model output falls below operating cutoff. Screening aid only; does not rule out pathology. Requires standard radiologist review and clinical correlation."
     else:
-      tier = "UNCERTAIN"
-      badge = "🟡 Inconclusive / Borderline"
-      color = "#eab308"
-      recommendation = "Ambiguous lung opacity signals. Priority clinical correlation and human specialist review required."
+      if pneumonia_prob > self.t_high:
+        tier = "ELEVATED_SCORE"
+        badge = "🔴 Elevated Score (Model output, requires radiologist review)"
+        color = "#ef4444"
+        recommendation = "Model output indicates an elevated probability score above operating cutoff. Screening aid only; does not confirm clinical diagnosis or specific pathology. Requires radiologist review."
+      elif pneumonia_prob < self.t_low:
+        tier = "LOW_SCORE"
+        badge = "🟢 Low Score (Model output, requires radiologist review)"
+        color = "#22c55e"
+        recommendation = "Model output falls below operating cutoff. Screening aid only; does not rule out pathology. Requires standard radiologist review and clinical correlation."
+      else:
+        tier = "BORDERLINE"
+        badge = "🟡 Borderline Score (Model output, requires radiologist review)"
+        color = "#eab308"
+        recommendation = "Model output is in the indeterminate band. Screening aid only; priority radiologist review and clinical correlation required."
 
     cam = self.generate_cam_plus_plus(tensor, class_idx=1)
     heatmap = cv2.applyColorMap(np.uint8(255 * cam), cv2.COLORMAP_JET)
@@ -191,6 +255,13 @@ class PneumoScanEngine:
         "normal_probability": float(probs[0]),
         "t_low": self.t_low,
         "t_high": self.t_high,
+        "is_single_cutoff": is_single_cutoff,
+        "band_empty": is_single_cutoff,
+        "operating_band_display": (
+            f"Single Cutoff: {self.t_high:.3f} (band not needed)"
+            if is_single_cutoff
+            else f"Operating Band: T_low={self.t_low:.3f}, T_high={self.t_high:.3f}"
+        ),
         "recommendation": recommendation,
         "original_image": base_rgb,
         "overlay_image": overlay,

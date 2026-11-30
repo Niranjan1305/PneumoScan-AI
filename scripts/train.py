@@ -54,6 +54,32 @@ class FocalLoss(nn.Module):
     return focal_loss.mean()
 
 
+def apply_mask(img, mask_mode="none", mask_ring=0.10):
+  """Applies spatial masking on a single uint8 image (H, W).
+  - 'none': returns unmodified image.
+  - 'border_only': keeps only the outer ring of width (mask_ring * dimension); interior set to 0.
+  - 'center_only': zeroes the outer ring of width (mask_ring * dimension); interior kept.
+  """
+  if mask_mode is None or mask_mode == "none":
+    return img
+  h, w = img.shape[:2]
+  top = int(h * mask_ring)
+  bottom = int(h * (1.0 - mask_ring))
+  left = int(w * mask_ring)
+  right = int(w * (1.0 - mask_ring))
+
+  if mask_mode == "border_only":
+    masked = img.copy()
+    masked[top:bottom, left:right] = 0
+    return masked
+  elif mask_mode == "center_only":
+    masked = np.zeros_like(img)
+    masked[top:bottom, left:right] = img[top:bottom, left:right]
+    return masked
+  else:
+    raise ValueError(f"Unknown mask_mode: {mask_mode}")
+
+
 class ChestXRayDataset(Dataset):
 
   def __init__(
@@ -64,6 +90,8 @@ class ChestXRayDataset(Dataset):
       crop_margin=0.05,
       clahe_clip=2.0,
       is_train=False,
+      mask_mode="none",
+      mask_ring=0.10,
   ):
     self.df = df.reset_index(drop=True)
     self.data_root = data_root
@@ -71,6 +99,8 @@ class ChestXRayDataset(Dataset):
     self.crop_margin = crop_margin
     self.clahe_clip = clahe_clip
     self.is_train = is_train
+    self.mask_mode = mask_mode
+    self.mask_ring = mask_ring
 
   def __len__(self):
     return len(self.df)
@@ -88,7 +118,7 @@ class ChestXRayDataset(Dataset):
       if img is None:
         img = np.zeros((self.img_size, self.img_size), dtype=np.uint8)
 
-    # 1. Shortcut defense: 5% margin crop
+    # 1. 5% border crop + CLAHE preprocessing
     h, w = img.shape
     top = int(h * self.crop_margin)
     bottom = int(h * (1.0 - self.crop_margin))
@@ -101,6 +131,9 @@ class ChestXRayDataset(Dataset):
     clahe = cv2.createCLAHE(clipLimit=self.clahe_clip, tileGridSize=(8, 8))
     img = clahe.apply(img)
     img = cv2.resize(img, (self.img_size, self.img_size))
+
+    # Apply spatial shortcut audit masking (after crop + CLAHE + resize to 224, on uint8)
+    img = apply_mask(img, self.mask_mode, self.mask_ring)
 
     # 3. Train-time Augmentation
     if self.is_train and np.random.rand() > 0.5:
@@ -255,6 +288,19 @@ def main():
       default=None,
       help="Early stopping patience in epochs",
   )
+  parser.add_argument(
+      "--mask_mode",
+      type=str,
+      default="none",
+      choices=["none", "border_only", "center_only"],
+      help="Shortcut audit mask mode: none, border_only, center_only (default: none)",
+  )
+  parser.add_argument(
+      "--mask_ring",
+      type=float,
+      default=0.10,
+      help="Border ring thickness fraction (default: 0.10)",
+  )
   args = parser.parse_args()
 
   with open(args.config, "r") as f:
@@ -326,6 +372,8 @@ def main():
       crop_margin=cfg["dataset"]["crop_margin"],
       clahe_clip=cfg["dataset"]["clahe_clip"],
       is_train=True,
+      mask_mode=args.mask_mode,
+      mask_ring=args.mask_ring,
   )
   val_ds = ChestXRayDataset(
       val_df,
@@ -334,6 +382,8 @@ def main():
       crop_margin=cfg["dataset"]["crop_margin"],
       clahe_clip=cfg["dataset"]["clahe_clip"],
       is_train=False,
+      mask_mode=args.mask_mode,
+      mask_ring=args.mask_ring,
   )
 
   batch_size = (
@@ -362,9 +412,14 @@ def main():
   )
   scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
 
-  best_ckpt_path = os.path.join(ckpt_dir, "best_densenet.pth")
-  best_meta_path = os.path.join(ckpt_dir, "best_densenet.json")
-  last_ckpt_path = os.path.join(ckpt_dir, "last_densenet.pth")
+  if args.mask_mode != "none":
+    best_ckpt_path = os.path.join(ckpt_dir, f"best_densenet_{args.mask_mode}.pth")
+    best_meta_path = os.path.join(ckpt_dir, f"best_densenet_{args.mask_mode}.json")
+    last_ckpt_path = os.path.join(ckpt_dir, f"last_densenet_{args.mask_mode}.pth")
+  else:
+    best_ckpt_path = os.path.join(ckpt_dir, "best_densenet.pth")
+    best_meta_path = os.path.join(ckpt_dir, "best_densenet.json")
+    last_ckpt_path = os.path.join(ckpt_dir, "last_densenet.pth")
 
   best_val_auc = -1.0
   best_val_loss = float("inf")
@@ -433,6 +488,8 @@ def main():
           "epoch": epoch_num,
           "stage": stage_name,
           "val_metrics": v_metrics,
+          "mask_mode": args.mask_mode,
+          "mask_ring": args.mask_ring,
           "seed": seed,
           "date": datetime.now().isoformat(),
           "git_commit": get_git_commit(),

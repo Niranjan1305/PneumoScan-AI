@@ -1,0 +1,62 @@
+{
+  "timestamp": "2026-11-30T20:59:13.955568",
+  "description": "PneumoScan AI: Spatial Shortcut Audit comparing statistical baselines and DenseNet-121 under border-only (interior zeroed), center-only (border ring zeroed), and full-image conditions.",
+  "evaluation_split": "test",
+  "test_samples_count": 961,
+  "models": {
+    "stats_lr_whole_image": {
+      "model_name": "Stats-LR (Whole Image)",
+      "model_type": "Logistic Regression (34 image statistics: mean, std, 32-bin histogram)",
+      "input_region": "Whole Image (224x224)",
+      "test_roc_auc": 0.8624,
+      "status": "evaluated"
+    },
+    "stats_lr_border_ring": {
+      "model_name": "Stats-LR (Border Ring)",
+      "model_type": "Logistic Regression (34 image statistics: mean, std, 32-bin histogram)",
+      "input_region": "Outer 10% Border Ring Only",
+      "test_roc_auc": 0.8306,
+      "status": "evaluated"
+    },
+    "densenet_border_only": {
+      "model_name": "DenseNet-121 (Border Only)",
+      "model_type": "DenseNet-121 (Trained on border ring only, interior zeroed)",
+      "input_region": "Outer 10% Border Ring (Interior Zeroed)",
+      "mask_mode": "border_only",
+      "mask_ring": 0.1,
+      "test_roc_auc": null,
+      "test_roc_auc_ci_95": null,
+      "sensitivity_recall": null,
+      "specificity": null,
+      "operating_threshold": null,
+      "status": "pending_colab_run"
+    },
+    "densenet_center_only": {
+      "model_name": "DenseNet-121 (Center Only)",
+      "model_type": "DenseNet-121 (Trained on center lung field only, border zeroed)",
+      "input_region": "Center Field Only (Outer 10% Ring Zeroed)",
+      "mask_mode": "center_only",
+      "mask_ring": 0.1,
+      "test_roc_auc": null,
+      "test_roc_auc_ci_95": null,
+      "sensitivity_recall": null,
+      "specificity": null,
+      "operating_threshold": null,
+      "status": "pending_colab_run"
+    },
+    "densenet_full": {
+      "model_name": "DenseNet-121 (Full Image)",
+      "model_type": "DenseNet-121 (Full Image with 5% border crop + CLAHE preprocessing)",
+      "input_region": "Full Image (5% border crop + CLAHE preprocessing)",
+      "test_roc_auc": 0.9967,
+      "test_roc_auc_ci_95": [
+        0.9941,
+        0.9989
+      ],
+      "sensitivity_recall": 0.9799,
+      "specificity": 0.9674,
+      "operating_threshold": 0.5672,
+      "status": "evaluated"
+    }
+  }
+}
