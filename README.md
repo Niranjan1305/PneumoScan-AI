@@ -100,19 +100,53 @@ Evaluates the final checkpoint on the held-out test split, saving:
 - `results/confusion_matrix.json`
 - `results/latency_benchmark.json`
 
-### Step 5: Launch the Clinical Dashboard
+### Step 5: Launch User Interfaces & APIs
+
+#### Option A: Streamlit Diagnostic Dashboard (Legacy / Clinical Prototype)
 ```powershell
 .\run_app.bat
+# Or manually:
+streamlit run app/app.py
 ```
-The UI starts at `http://localhost:8501`, loading thresholds and benchmarks dynamically from `results/`.
+Starts at `http://localhost:8501`.
+
+#### Option B: Modern React + Material Design 3 Frontend & FastAPI Backend
+```powershell
+# Terminal 1 - FastAPI Backend:
+.venv\Scripts\uvicorn.exe app.backend.main:app --host 127.0.0.1 --port 8000
+
+# Terminal 2 - React Frontend:
+cd app/frontend
+npm run preview
+# (Or npm run dev for development)
+```
+Starts at `http://localhost:5173`, featuring interactive Grad-CAM++ opacity/split sliders, real-time probability meters, dynamic performance metrics, and cohort sample selectors.
+
+#### Option C: Production Docker Deployment
+```bash
+docker compose up --build
+```
+Builds the minimal CPU-optimized container and serves both the REST API (port 8000) and static frontend (port 5173).
 
 ---
 
-## 📊 Measured Results (Strictly from `results/*.json`)
+## 📊 Measured Results (Strictly from `results/*.json` & `results/comparison.csv`)
 
-All quantitative metrics reported below are loaded directly from verifiable JSON files generated on the held-out test partition (`split == 'test'`). In accordance with project governance standards, no numbers are estimated, extrapolated, or hardcoded.
+All quantitative metrics reported below are loaded directly from verifiable JSON and CSV records generated on the held-out test partition (`split == 'test'`). In accordance with project governance standards, no numbers are estimated, extrapolated, or hardcoded.
 
-### 1. Test Split Primary Metrics (DenseNet-121)
+### 1. Multi-Architecture Benchmark Comparison
+- **Source:** [`results/comparison.csv`](file:///d:/mini%20project/results/comparison.csv)
+- **Evaluation:** Evaluated on the held-out test split (961 images, 463 unique patients) under identical split definitions (Seed 42).
+- **Latency:** Benchmarked on CPU (batch size 1, 50 iterations).
+
+| Architecture | Parameters | CPU Latency | Operating Cutoff | Test ROC-AUC [95% CI] | Sensitivity (Recall) [95% CI] | Specificity [95% CI] | F1-Score [95% CI] |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **DenseNet-121** | 6,955,906 | 172.5 ms | 0.5672 | **0.9967** [0.9941, 0.9989] | 0.9799 [0.9689, 0.9898] | 0.9674 [0.9428, 0.9900] | 0.9852 [0.9782, 0.9911] |
+| **Custom Small CNN** | **422,050** | **14.0 ms** | 0.2879 | 0.9886 [0.9817, 0.9942] | 0.9705 [0.9583, 0.9818] | 0.9070 [0.8685, 0.9442] | 0.9718 [0.9629, 0.9799] |
+| **EfficientNet-B0** | 4,010,110 | 34.2 ms | 0.5251 | 0.9943 [0.9903, 0.9978] | 0.9732 [0.9606, 0.9838] | **0.9767** [0.9555, 0.9953] | 0.9831 [0.9761, 0.9895] |
+| **ResNet-50** | 23,512,130 | 83.8 ms | 0.4229 | 0.9944 [0.9889, 0.9982] | **0.9879** [0.9792, 0.9948] | 0.9535 [0.9196, 0.9795] | **0.9873** [0.9808, 0.9929] |
+
+### 2. Primary Production Model Metrics (DenseNet-121)
 - **Source:** [`results/test_metrics.json`](file:///d:/mini%20project/results/test_metrics.json)
 - **Test Partition Size:** 961 chest radiographs across 463 unique patients (746 Pneumonia, 215 Normal)
 - **Calibrated Operational Cutoff:** $0.5672$ (derived strictly on validation split)
@@ -126,7 +160,7 @@ All quantitative metrics reported below are loaded directly from verifiable JSON
 | **Precision (PPV)** | **0.9905** | [0.9832, 0.9972] |
 | **F1-Score** | **0.9852** | [0.9782, 0.9911] |
 
-### 2. Confusion Matrix at Operating Cutoff (0.5672)
+### 3. Confusion Matrix at Operating Cutoff (0.5672)
 - **Source:** [`results/confusion_matrix.json`](file:///d:/mini%20project/results/confusion_matrix.json)
 
 | | Predicted Normal ($\hat{y} = 0$) | Predicted Pneumonia ($\hat{y} = 1$) | Total Actual |
@@ -135,24 +169,41 @@ All quantitative metrics reported below are loaded directly from verifiable JSON
 | **Actual Pneumonia ($y = 1$)** | **15** (FN) | **731** (TP) | 746 |
 | **Total Predicted** | 223 | 738 | **961** |
 
-### 3. Etiological Subtype Breakdown
+### 4. Etiological Subtype Breakdown
 - **Source:** Computed from [`results/test_predictions.csv`](file:///d:/mini%20project/results/test_predictions.csv) at operating cutoff $0.5672$:
   - **Bacterial Pneumonia Recall:** $485 / 490 = \mathbf{98.98\%}$
   - **Viral Pneumonia Recall:** $246 / 256 = \mathbf{96.09\%}$
   - **Normal Specificity:** $208 / 215 = \mathbf{96.74\%}$
   - **Overall Accuracy:** $939 / 961 = \mathbf{97.71\%}$
 
-### 4. Spatial Shortcut Audit (Statistical Baseline vs. DenseNet-121)
-- **Sources:** [`results/shortcut_stats_baseline.json`](file:///d:/mini%20project/results/shortcut_stats_baseline.json), [`results/shortcut_audit.json`](file:///d:/mini%20project/results/shortcut_audit.json)
-- Evaluates whether non-biological spatial markers (outer border ring containing scanner artifacts) allow classification above chance without thoracic anatomy:
+### 5. Spatial Shortcut Audit (Statistical Baseline vs. DenseNet-121)
+- **Sources:** [`results/shortcut_stats_baseline.json`](file:///d:/mini%20project/results/shortcut_stats_baseline.json), [`results/shortcut_audit.json`](file:///d:/mini%20project/results/shortcut_audit.json), [`results/shortcut_audit_auc_comparison.png`](file:///d:/mini%20project/results/shortcut_audit_auc_comparison.png)
+- Evaluates performance across whole-image statistics, outer 10% border ring, interior center field, and full-image DenseNet-121:
 
-| Model / Configuration | Input Region | Test ROC-AUC | Status |
-| :--- | :--- | :---: | :--- |
-| **Stats-LR Baseline (Whole Image)** | Full 224×224 (34 intensity stats) | 0.8624 | Evaluated |
-| **Stats-LR Baseline (Border Ring)** | Outer 10% Border Ring Only (34 stats) | 0.8306 | Evaluated |
-| **DenseNet-121 (Border Only)** | Outer 10% Ring (Interior Zeroed) | *Pending* | Pending Colab Run |
-| **DenseNet-121 (Center Only)** | Interior Field (Border Zeroed) | *Pending* | Pending Colab Run |
-| **DenseNet-121 (Full Image)** | Full Image (5% border crop + CLAHE) | **0.9967** [0.9941, 0.9989] | Evaluated |
+| Model / Configuration | Input Region | Cutoff | Test ROC-AUC [95% CI] | Recall | Specificity | F1-Score | Status |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **Stats-LR Baseline (Whole Image)** | Full 224×224 (34 intensity stats) | — | 0.8624 | — | — | — | Evaluated |
+| **Stats-LR Baseline (Border Ring)** | Outer 10% Border Ring Only (34 stats) | — | 0.8306 | — | — | — | Evaluated |
+| **DenseNet-121 (Border Only)** | Outer 10% Ring (Interior Zeroed) | 0.6665 | 0.9886 [0.9806, 0.9949] | 0.9692 | 0.9442 | 0.9764 | Completed |
+| **DenseNet-121 (Center Only)** | Interior Field (Border Zeroed) | 0.5561 | 0.9958 [0.9926, 0.9984] | 0.9839 | 0.9581 | 0.9859 | Completed |
+| **DenseNet-121 (Full Image)** | Full Image (5% border crop + CLAHE) | 0.5672 | **0.9967** [0.9941, 0.9989] | 0.9799 | 0.9674 | 0.9852 | Evaluated |
+
+### 6. EfficientNet-B0 Ablation Study (Loss Function & CLAHE)
+- **Source:** [`results/ablations/ablation_summary.json`](file:///d:/mini%20project/results/ablations/ablation_summary.json), [`results/ablations/ablation_summary.csv`](file:///d:/mini%20project/results/ablations/ablation_summary.csv)
+- Single-factor ablations against the `EfficientNet-B0` baseline (`Focal Loss + CLAHE`, Seed 42, evaluated once on the 961-image test split):
+
+| Variant | Loss Function | CLAHE | Val Cutoff | Test ROC-AUC [95% CI] | Sensitivity (Recall) [95% CI] | Specificity [95% CI] | F1-Score [95% CI] |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Baseline (Focal + CLAHE)** | Focal ($\alpha=0.35, \gamma=2.0$) | Yes (`2.0`) | 0.5251 | 0.9943 [0.9903, 0.9978] | **0.9732** [0.9606, 0.9838] | **0.9767** [0.9555, 0.9953] | **0.9831** [0.9761, 0.9895] |
+| **Arm 1 (Weighted BCE + CLAHE)** | Weighted BCE/CE (`w0=1.0, w1=0.3802`) | Yes (`2.0`) | 0.4894 | **0.9954** [0.9923, 0.9980] | 0.9638 [0.9486, 0.9769] | 0.9674 [0.9420, 0.9894] | 0.9769 [0.9685, 0.9843] |
+| **Arm 2 (Focal + No CLAHE)** | Focal ($\alpha=0.35, \gamma=2.0$) | No (`0.0`) | 0.3962 | 0.9924 [0.9859, 0.9972] | 0.9718 [0.9571, 0.9836] | 0.9488 [0.9174, 0.9768] | 0.9784 [0.9699, 0.9862] |
+
+*Takeaway:* Switching to Weighted BCE yields a comparable Test ROC-AUC (0.9954 vs. 0.9943, overlapping CIs) with lower operating-point Recall (0.9638 vs. 0.9732) and Specificity (0.9674 vs. 0.9767). Removing CLAHE reduces Test ROC-AUC (0.9924) and drops Specificity to 0.9488 (false positives increase from 5 to 11), supporting Focal Loss + CLAHE as the best-calibrated configuration.
+
+---
+
+## 📄 Model Card
+For comprehensive model documentation adhering to Mitchell et al. (2019), see [MODEL_CARD.md](file:///d:/mini%20project/MODEL_CARD.md).
 
 ---
 
@@ -165,7 +216,7 @@ All quantitative metrics reported below are loaded directly from verifiable JSON
 3. **Absence of External Multi-Center Clinical Validation:**
    - The model has been evaluated strictly on held-out internal test splits from the same acquisition site. It has not undergone external validation against multi-center cohorts (e.g., CheXpert, NIH ChestX-ray14) or real-time prospective clinical trials.
 4. **Interpretability & Saliency Map Bounds:**
-   - Grad-CAM++ visualizations reflect coarse $7 \times 7$ feature activation patterns upscaled via bilinear interpolation to $224 \times 224$. They indicate areas of associative model focus rather than precise anatomical lesion margins. Saliency maps are screening aids and must not replace formal radiologist review.
+   - Grad-CAM++ visualizations reflect coarse $7 \times 7$ feature activation patterns upscaled via bilinear interpolation to $224 \times 224$. They indicate areas of associative model focus rather than precise anatomical lesion margins. **Model output, requires radiologist review** — screening aid only; not for autonomous diagnosis.
 
 ---
 
@@ -178,8 +229,15 @@ All quantitative metrics reported below are loaded directly from verifiable JSON
 | Operational Threshold Calibration | **Done** | `results/thresholds.json` ($T = 0.5672$, `band_empty: true`) |
 | Test Partition One-Pass Evaluation | **Done** | `results/test_metrics.json` (Test AUC 0.9967, Recall 97.99%, Spec 96.74%) |
 | Confusion Matrix & Subtype Analysis | **Done** | `results/confusion_matrix.json`, `results/test_predictions.csv` |
-| Image Statistics Shortcut Baseline | **Done** | `results/shortcut_stats_baseline.json` (Whole: 0.8546, Border: 0.8285) |
-| Grad-CAM++ Error & Correct Analysis | **Done** | `results/error_analysis/`, `results/gradcam_correct/` (16 correct overlays) |
-| Clinical Dashboard Application | **Done** | `app/app.py`, `app/engine.py` (Streamlit interactive UI) |
-| DenseNet-121 Masked Audits (Border/Center) | **Pending** | `notebooks/shortcut_audit_colab.ipynb` (Requires GPU execution on Colab) |
+| Image Statistics Shortcut Baseline | **Done** | `results/shortcut_stats_baseline.json` (Whole: 0.8624, Border: 0.8306) |
+| Multi-Architecture Comparison | **Done** | `results/comparison.csv`, `results/model_comparison.png` (DenseNet, CNN, EfficientNet, ResNet) |
+| Grad-CAM++ Saliency Maps & Analysis | **Done** | `results/error_analysis/`, `results/gradcam_correct/` (16 correct overlays) |
+| Streamlit Clinical Dashboard | **Done** | `app/app.py`, `app/engine.py` (Streamlit interactive UI) |
+| FastAPI REST Inference Service | **Done** | `app/backend/main.py`, `tests/test_backend.py` (7/7 unit tests passing) |
+| Modern React/Vite MD3 Frontend | **Done** | `app/frontend/` (Analyze, Performance, Limitations tabs, Grad-CAM slider) |
+| Docker Containerization | **Done** | `Dockerfile`, `docker-compose.yml`, `requirements-backend.txt` |
+| CI/CD Pipeline Automation | **Done** | `.github/workflows/ci.yml` (Lint, compile, pytest, Docker dry-run) |
+| Model Reporting Standardization | **Done** | `MODEL_CARD.md` (Following Mitchell et al. 2019 guidelines) |
+| DenseNet-121 Masked Audits (Border/Center) | **Done** | `results/shortcut_audit.json` (Border-only AUC: 0.9886, Center-only AUC: 0.9958) |
+| EfficientNet-B0 Ablations (Loss & CLAHE) | **Done** | `results/ablations/ablation_summary.json` (Weighted BCE AUC: 0.9954, No-CLAHE AUC: 0.9924) |
 | External Multi-Center Cohort Validation | **Pending** | Requires external hospital imaging datasets |

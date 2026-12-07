@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-11-30T20:59:13.955568",
+  "timestamp": "2026-12-07T20:31:03.548572",
   "description": "PneumoScan AI: Spatial Shortcut Audit comparing statistical baselines and DenseNet-121 under border-only (interior zeroed), center-only (border ring zeroed), and full-image conditions.",
   "evaluation_split": "test",
   "test_samples_count": 961,
@@ -24,12 +24,34 @@
       "input_region": "Outer 10% Border Ring (Interior Zeroed)",
       "mask_mode": "border_only",
       "mask_ring": 0.1,
-      "test_roc_auc": null,
-      "test_roc_auc_ci_95": null,
-      "sensitivity_recall": null,
-      "specificity": null,
-      "operating_threshold": null,
-      "status": "pending_colab_run"
+      "test_roc_auc": 0.9886,
+      "test_roc_auc_ci_95": [
+        0.9806,
+        0.9949
+      ],
+      "sensitivity_recall": 0.9692,
+      "sensitivity_recall_ci_95": [
+        0.9556,
+        0.9815
+      ],
+      "specificity": 0.9442,
+      "specificity_ci_95": [
+        0.9091,
+        0.9746
+      ],
+      "f1_score": 0.9764,
+      "f1_score_ci_95": [
+        0.9676,
+        0.9846
+      ],
+      "operating_threshold": 0.6665,
+      "confusion_matrix": {
+        "true_negatives": 203,
+        "false_positives": 12,
+        "false_negatives": 23,
+        "true_positives": 723
+      },
+      "status": "completed"
     },
     "densenet_center_only": {
       "model_name": "DenseNet-121 (Center Only)",
@@ -37,12 +59,34 @@
       "input_region": "Center Field Only (Outer 10% Ring Zeroed)",
       "mask_mode": "center_only",
       "mask_ring": 0.1,
-      "test_roc_auc": null,
-      "test_roc_auc_ci_95": null,
-      "sensitivity_recall": null,
-      "specificity": null,
-      "operating_threshold": null,
-      "status": "pending_colab_run"
+      "test_roc_auc": 0.9958,
+      "test_roc_auc_ci_95": [
+        0.9926,
+        0.9984
+      ],
+      "sensitivity_recall": 0.9839,
+      "sensitivity_recall_ci_95": [
+        0.9737,
+        0.992
+      ],
+      "specificity": 0.9581,
+      "specificity_ci_95": [
+        0.9296,
+        0.9821
+      ],
+      "f1_score": 0.9859,
+      "f1_score_ci_95": [
+        0.9789,
+        0.9917
+      ],
+      "operating_threshold": 0.5561,
+      "confusion_matrix": {
+        "true_negatives": 206,
+        "false_positives": 9,
+        "false_negatives": 12,
+        "true_positives": 734
+      },
+      "status": "completed"
     },
     "densenet_full": {
       "model_name": "DenseNet-121 (Full Image)",
@@ -54,8 +98,27 @@
         0.9989
       ],
       "sensitivity_recall": 0.9799,
+      "sensitivity_recall_ci_95": [
+        0.9689,
+        0.9898
+      ],
       "specificity": 0.9674,
+      "specificity_ci_95": [
+        0.9428,
+        0.99
+      ],
+      "f1_score": 0.9852,
+      "f1_score_ci_95": [
+        0.9782,
+        0.9911
+      ],
       "operating_threshold": 0.5672,
+      "confusion_matrix": {
+        "true_negatives": 208,
+        "false_positives": 7,
+        "false_negatives": 15,
+        "true_positives": 731
+      },
       "status": "evaluated"
     }
   }

@@ -1,0 +1,8 @@
+{
+  "model_name": "densenet121",
+  "parameters_count": 6955906,
+  "cpu_latency_ms_per_image": 172.47,
+  "batch_size": 1,
+  "iterations": 50,
+  "device": "cpu"
+}

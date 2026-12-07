@@ -1,0 +1,4 @@
+Variant,Loss_Function,CLAHE,Operating_Cutoff,Test_AUC,AUC_95_CI,Test_Recall,Recall_95_CI,Test_Specificity,Specificity_95_CI,Test_F1,F1_95_CI,TN,FP,FN,TP
+Baseline (Focal Loss + CLAHE),"Focal (alpha=0.35, gamma=2.0)",Yes (clip=2.0),0.5251,0.9943,"[0.9903, 0.9978]",0.9732,"[0.9606, 0.9838]",0.9767,"[0.9555, 0.9953]",0.9831,"[0.9761, 0.9895]",210,5,20,726
+Arm 1 (Weighted BCE + CLAHE),"Weighted BCE/CE (class0=1.0, class1=0.3802)",Yes (clip=2.0),0.4894,0.9954,"[0.9923, 0.9980]",0.9638,"[0.9486, 0.9769]",0.9674,"[0.9420, 0.9894]",0.9769,"[0.9685, 0.9843]",208,7,27,719
+Arm 2 (Focal Loss + No CLAHE),"Focal (alpha=0.35, gamma=2.0)",No (clahe_clip=0.0),0.3962,0.9924,"[0.9859, 0.9972]",0.9718,"[0.9571, 0.9836]",0.9488,"[0.9174, 0.9768]",0.9784,"[0.9699, 0.9862]",204,11,21,725

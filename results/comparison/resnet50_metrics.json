@@ -1,0 +1,108 @@
+{
+  "timestamp": "2026-11-30T22:18:43.102991",
+  "model_name": "resnet50",
+  "parameters_count": 23512130,
+  "cpu_latency_ms_per_image": 83.83,
+  "config_file": "configs/resnet50.yaml",
+  "mask_mode": "none",
+  "mask_ring": 0.1,
+  "checkpoint_status": "Trained checkpoint loaded from models/best_resnet50.pth",
+  "weights_path": "models/best_resnet50.pth",
+  "operating_threshold": 0.4229,
+  "test_samples_count": 961,
+  "test_samples_total": 961,
+  "test_unique_patients_count": 463,
+  "test_pneumonia_cases": 746,
+  "test_normal_cases": 215,
+  "metrics": {
+    "roc_auc": 0.9944,
+    "sensitivity_recall": 0.9879,
+    "specificity": 0.9535,
+    "precision": 0.9866,
+    "f1_score": 0.9873
+  },
+  "binary_metrics_at_operating_cutoff": {
+    "threshold": 0.4229,
+    "roc_auc": 0.9944,
+    "sensitivity_recall": 0.9879,
+    "specificity": 0.9535,
+    "precision": 0.9866,
+    "f1_score": 0.9873
+  },
+  "binary_metrics_at_0_5": {
+    "threshold": 0.5,
+    "roc_auc": 0.9944,
+    "sensitivity_recall": 0.9732,
+    "specificity": 0.9674,
+    "precision": 0.9905,
+    "f1_score": 0.9817
+  },
+  "bootstrap_95_ci": {
+    "bootstrap_replicates": 1000,
+    "recall": {
+      "point_estimate": 0.9879,
+      "ci_95_lower": 0.9792,
+      "ci_95_upper": 0.9948
+    },
+    "specificity": {
+      "point_estimate": 0.9535,
+      "ci_95_lower": 0.9196,
+      "ci_95_upper": 0.9795
+    },
+    "precision": {
+      "point_estimate": 0.9866,
+      "ci_95_lower": 0.9766,
+      "ci_95_upper": 0.9943
+    },
+    "f1": {
+      "point_estimate": 0.9873,
+      "ci_95_lower": 0.9808,
+      "ci_95_upper": 0.9929
+    },
+    "auc": {
+      "point_estimate": 0.9944,
+      "ci_95_lower": 0.9889,
+      "ci_95_upper": 0.9982
+    }
+  },
+  "confusion_matrix": {
+    "true_negatives": 205,
+    "false_positives": 10,
+    "false_negatives": 9,
+    "true_positives": 737
+  },
+  "confusion_matrix_at_0_5": {
+    "true_negatives": 208,
+    "false_positives": 7,
+    "false_negatives": 20,
+    "true_positives": 726
+  },
+  "triage_distribution": {
+    "mode": "single_cutoff",
+    "band_empty": true,
+    "cutoff": 0.4229,
+    "t_low": 0.4229,
+    "t_high": 0.4229,
+    "pneumonia_count": 747,
+    "pneumonia_percentage": 77.73,
+    "normal_count": 214,
+    "normal_percentage": 22.27,
+    "inconclusive_count": 0,
+    "inconclusive_percentage": 0.0,
+    "uncertain_referral_percentage": 0.0
+  },
+  "three_tier_triage": {
+    "mode": "single_cutoff",
+    "band_empty": true,
+    "cutoff": 0.4229,
+    "t_low": 0.4229,
+    "t_high": 0.4229,
+    "pneumonia_count": 747,
+    "pneumonia_percentage": 77.73,
+    "normal_count": 214,
+    "normal_percentage": 22.27,
+    "inconclusive_count": 0,
+    "inconclusive_percentage": 0.0,
+    "uncertain_referral_percentage": 0.0
+  }
+}

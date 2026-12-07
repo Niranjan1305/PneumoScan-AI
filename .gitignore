@@ -12,12 +12,25 @@ models/*.pth
 # Results archives & distribution
 results/*.zip
 results/*.csv
+results/**/*_predictions.csv
+!results/comparison.csv
 results/*.png
+!results/model_comparison.png
+!results/shortcut_audit_auc_comparison.png
 results/error_analysis/
 results/gradcam_correct/
 results/synthetic_test/
 results/shortcut_features_cache.npz
 dist/
+
+# Credentials
+kaggle.json
+**/kaggle.json
+
+# Frontend
+app/frontend/node_modules/
+app/frontend/dist/
+.playwright-mcp/
 
 # OS artifacts
 .DS_Store

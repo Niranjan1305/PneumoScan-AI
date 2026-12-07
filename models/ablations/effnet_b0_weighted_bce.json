@@ -1,0 +1,57 @@
+{
+  "epoch": 9,
+  "stage": "stage_2_fine_tune",
+  "val_metrics": {
+    "loss": 0.1867,
+    "accuracy": 0.9627,
+    "auc": 0.9907,
+    "recall": 0.9701,
+    "specificity": 0.9453
+  },
+  "mask_mode": "none",
+  "mask_ring": 0.1,
+  "seed": 42,
+  "date": "2026-12-07T20:46:22.937796",
+  "git_commit": "871ff8396f9f2109cf177f401f652c675db2bf78",
+  "config": {
+    "seed": 42,
+    "dataset": {
+      "manifest_path": "data/patient_aware_splits.csv",
+      "data_root": ".",
+      "img_size": 224,
+      "crop_margin": 0.05,
+      "clahe_clip": 2.0
+    },
+    "model": {
+      "name": "efficientnet_b0",
+      "pretrained": true,
+      "num_classes": 2,
+      "ckpt_dir": "models/ablations",
+      "weights_path": "models/ablations/effnet_b0_weighted_bce.pth"
+    },
+    "training": {
+      "device": "auto",
+      "batch_size": 16,
+      "head_epochs": 2,
+      "fine_tune_epochs": 8,
+      "head_lr": 0.001,
+      "fine_tune_lr": 0.0001,
+      "weight_decay": 0.01,
+      "focal_loss_gamma": 2.0,
+      "focal_loss_alpha": 0.35,
+      "patience": 5
+    },
+    "threshold_tuning": {
+      "target_recall": 0.95,
+      "target_specificity": 0.9,
+      "output_path": "results/ablations/effnet_b0_weighted_bce_thresholds.json"
+    },
+    "evaluation": {
+      "output_path": "results/ablations/effnet_b0_weighted_bce_test.json",
+      "test_metrics_path": "results/ablations/effnet_b0_weighted_bce_metrics.json",
+      "confusion_matrix_path": "results/ablations/effnet_b0_weighted_bce_confusion_matrix.json",
+      "predictions_path": "results/ablations/effnet_b0_weighted_bce_predictions.csv",
+      "latency_benchmark_path": "results/ablations/effnet_b0_weighted_bce_latency.json"
+    }
+  }
+}

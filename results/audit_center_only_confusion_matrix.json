@@ -1,0 +1,8 @@
+{
+  "operating_threshold": 0.5561,
+  "true_negatives": 206,
+  "false_positives": 9,
+  "false_negatives": 12,
+  "true_positives": 734,
+  "total": 961
+}

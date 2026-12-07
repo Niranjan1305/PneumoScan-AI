@@ -1,0 +1,39 @@
+seed: 42
+
+dataset:
+  manifest_path: "data/patient_aware_splits.csv"
+  data_root: "."
+  img_size: 224
+  crop_margin: 0.05
+  clahe_clip: 0.0
+
+model:
+  name: "efficientnet_b0"
+  pretrained: true
+  num_classes: 2
+  ckpt_dir: "models/ablations"
+  weights_path: "models/ablations/effnet_b0_focal_no_clahe.pth"
+
+training:
+  device: "auto"
+  batch_size: 16
+  head_epochs: 2
+  fine_tune_epochs: 8
+  head_lr: 0.001
+  fine_tune_lr: 0.0001
+  weight_decay: 0.01
+  focal_loss_gamma: 2.0
+  focal_loss_alpha: 0.35
+  patience: 5
+
+threshold_tuning:
+  target_recall: 0.95
+  target_specificity: 0.90
+  output_path: "results/ablations/effnet_b0_focal_no_clahe_thresholds.json"
+
+evaluation:
+  output_path: "results/ablations/effnet_b0_focal_no_clahe_test.json"
+  test_metrics_path: "results/ablations/effnet_b0_focal_no_clahe_metrics.json"
+  confusion_matrix_path: "results/ablations/effnet_b0_focal_no_clahe_confusion_matrix.json"
+  predictions_path: "results/ablations/effnet_b0_focal_no_clahe_predictions.csv"
+  latency_benchmark_path: "results/ablations/effnet_b0_focal_no_clahe_latency.json"

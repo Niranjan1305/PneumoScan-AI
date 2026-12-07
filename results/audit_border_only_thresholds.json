@@ -1,0 +1,19 @@
+{
+  "timestamp": "2026-12-07T20:15:48.519830",
+  "model_name": "densenet121",
+  "weights_path": "models\\best_densenet121_border_only.pth",
+  "mask_mode": "border_only",
+  "mask_ring": 0.1,
+  "val_samples_count": 858,
+  "val_roc_auc": 0.9887,
+  "target_recall": 0.95,
+  "target_specificity": 0.9,
+  "t_low": 0.6665,
+  "t_high": 0.6665,
+  "band_empty": true,
+  "val_recall_at_t_low": 0.9718,
+  "val_specificity_at_t_low": 0.9336,
+  "val_recall_at_t_high": 0.9718,
+  "val_specificity_at_t_high": 0.9336,
+  "val_uncertain_referral_percentage": 0.0
+}

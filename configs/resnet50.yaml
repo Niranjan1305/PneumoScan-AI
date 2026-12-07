@@ -1,0 +1,37 @@
+seed: 42
+
+dataset:
+  manifest_path: "data/patient_aware_splits.csv"
+  data_root: "."
+  img_size: 224
+  crop_margin: 0.05
+  clahe_clip: 2.0
+
+model:
+  name: "resnet50"
+  pretrained: true
+  num_classes: 2
+  ckpt_dir: "models"
+  weights_path: "models/best_resnet50.pth"
+
+training:
+  device: "auto"
+  batch_size: 16
+  head_epochs: 2
+  fine_tune_epochs: 8
+  head_lr: 0.001
+  fine_tune_lr: 0.0001
+  weight_decay: 0.01
+  focal_loss_gamma: 2.0
+  focal_loss_alpha: 0.35
+  patience: 5
+
+threshold_tuning:
+  target_recall: 0.95
+  target_specificity: 0.90
+  output_path: "results/comparison/resnet50_thresholds.json"
+
+evaluation:
+  test_metrics_path: "results/comparison/resnet50_metrics.json"
+  confusion_matrix_path: "results/comparison/resnet50_confusion_matrix.json"
+  latency_benchmark_path: "results/comparison/resnet50_latency.json"

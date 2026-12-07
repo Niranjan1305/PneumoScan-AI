@@ -1,0 +1,19 @@
+{
+  "timestamp": "2026-12-07T20:48:05.934176",
+  "model_name": "efficientnet_b0",
+  "weights_path": "models/ablations/effnet_b0_weighted_bce.pth",
+  "mask_mode": "none",
+  "mask_ring": 0.1,
+  "val_samples_count": 858,
+  "val_roc_auc": 0.9934,
+  "target_recall": 0.95,
+  "target_specificity": 0.9,
+  "t_low": 0.4894,
+  "t_high": 0.4894,
+  "band_empty": true,
+  "val_recall_at_t_low": 0.9701,
+  "val_specificity_at_t_low": 0.9414,
+  "val_recall_at_t_high": 0.9701,
+  "val_specificity_at_t_high": 0.9414,
+  "val_uncertain_referral_percentage": 0.0
+}

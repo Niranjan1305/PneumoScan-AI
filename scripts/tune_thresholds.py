@@ -2,7 +2,9 @@ import argparse
 from datetime import datetime
 import json
 import os
+from pathlib import Path
 import random
+import sys
 import cv2
 import numpy as np
 import pandas as pd
@@ -11,6 +13,10 @@ import timm
 import torch
 from torch.utils.data import DataLoader, Dataset
 import yaml
+
+# Ensure project root is in sys.path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from scripts.models import create_model, count_parameters
 
 
 def set_seed(seed):
@@ -81,8 +87,9 @@ class ValDataset(Dataset):
     if bottom > top and right > left:
       img = img[top:bottom, left:right]
 
-    clahe = cv2.createCLAHE(clipLimit=self.clahe_clip, tileGridSize=(8, 8))
-    img = clahe.apply(img)
+    if self.clahe_clip > 0:
+      clahe = cv2.createCLAHE(clipLimit=self.clahe_clip, tileGridSize=(8, 8))
+      img = clahe.apply(img)
     img = cv2.resize(img, (self.img_size, self.img_size))
 
     # Apply spatial shortcut audit masking (after crop + CLAHE + resize to 224, on uint8)
@@ -166,13 +173,14 @@ def derive_thresholds(val_labels, val_probs, target_recall=0.95, target_specific
   }
 
 
-def tune_thresholds(config_path="configs/densenet121.yaml", data_root=".", ckpt_dir=None, mask_mode="none", mask_ring=0.10):
+def tune_thresholds(config_path="configs/densenet121.yaml", data_root=".", ckpt_dir=None, mask_mode="none", mask_ring=0.10, clahe=None):
   with open(config_path, "r") as f:
     cfg = yaml.safe_load(f)
 
   set_seed(cfg.get("seed", 42))
   device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-  print(f"[PneumoScan Threshold Tuning] Using device: {device} | mask_mode: {mask_mode} (ring: {mask_ring})")
+  clahe_clip = 0.0 if clahe == "no" else (cfg["dataset"].get("clahe_clip", 2.0) or 2.0 if clahe == "yes" else cfg["dataset"].get("clahe_clip", 2.0))
+  print(f"[PneumoScan Threshold Tuning] Using device: {device} | mask_mode: {mask_mode} (ring: {mask_ring}) | clahe_clip: {clahe_clip}")
 
   manifest_path = cfg["dataset"]["manifest_path"]
   if not os.path.exists(manifest_path):
@@ -189,32 +197,36 @@ def tune_thresholds(config_path="configs/densenet121.yaml", data_root=".", ckpt_
       data_root=data_root,
       img_size=cfg["dataset"]["img_size"],
       crop_margin=cfg["dataset"]["crop_margin"],
-      clahe_clip=cfg["dataset"]["clahe_clip"],
+      clahe_clip=clahe_clip,
       mask_mode=mask_mode,
       mask_ring=mask_ring,
   )
   val_loader = DataLoader(val_ds, batch_size=cfg["training"]["batch_size"], shuffle=False, num_workers=0)
 
+  model_name = cfg["model"].get("name", "densenet121")
+  num_classes = cfg["model"].get("num_classes", 2)
+
   if mask_mode != "none":
     if ckpt_dir is not None:
-      weights_path = os.path.join(ckpt_dir, f"best_densenet_{mask_mode}.pth")
+      weights_path = os.path.join(ckpt_dir, f"best_{model_name}_{mask_mode}.pth")
     else:
-      weights_path = f"models/best_densenet_{mask_mode}.pth"
+      weights_path = f"models/best_{model_name}_{mask_mode}.pth"
     output_path = f"results/audit_{mask_mode}_thresholds.json"
   else:
     if ckpt_dir is not None:
-      weights_path = os.path.join(ckpt_dir, "best_densenet.pth")
+      weights_path = os.path.join(ckpt_dir, f"best_{model_name}.pth")
     else:
-      weights_path = cfg["model"].get("weights_path", "models/best_densenet.pth")
-    output_path = cfg["threshold_tuning"]["output_path"]
+      weights_path = cfg["model"].get("weights_path", f"models/best_{model_name}.pth")
+    output_path = cfg.get("threshold_tuning", {}).get("output_path", f"results/comparison/{model_name}_thresholds.json")
 
   if not os.path.exists(weights_path):
     print(f"[Notice] Custom weights not found at {weights_path}.")
     print("[Notice] Using ImageNet pretrained backbone for dry-run validation tuning.")
-    model = timm.create_model(cfg["model"]["name"], pretrained=True, num_classes=cfg["model"]["num_classes"])
+    pretrained = False if "custom" in model_name else True
+    model = create_model(model_name, pretrained=pretrained, num_classes=num_classes)
   else:
     print(f"[PneumoScan Threshold Tuning] Loading trained checkpoint: {weights_path}")
-    model = timm.create_model(cfg["model"]["name"], pretrained=False, num_classes=cfg["model"]["num_classes"])
+    model = create_model(model_name, pretrained=False, num_classes=num_classes)
     model.load_state_dict(torch.load(weights_path, map_location=device))
   model.to(device)
   model.eval()
@@ -268,6 +280,7 @@ if __name__ == "__main__":
   parser.add_argument("--ckpt_dir", type=str, default=None)
   parser.add_argument("--mask_mode", type=str, default="none", choices=["none", "border_only", "center_only"])
   parser.add_argument("--mask_ring", type=float, default=0.10)
+  parser.add_argument("--clahe", type=str, default=None, choices=["yes", "no"], help="Override CLAHE preprocessing: yes or no")
   args = parser.parse_args()
   tune_thresholds(
       args.config,
@@ -275,4 +288,5 @@ if __name__ == "__main__":
       ckpt_dir=args.ckpt_dir,
       mask_mode=args.mask_mode,
       mask_ring=args.mask_ring,
+      clahe=args.clahe,
   )

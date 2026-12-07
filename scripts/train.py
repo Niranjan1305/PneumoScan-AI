@@ -2,8 +2,10 @@ import argparse
 from datetime import datetime
 import json
 import os
+from pathlib import Path
 import random
 import subprocess
+import sys
 import cv2
 import numpy as np
 import pandas as pd
@@ -14,6 +16,10 @@ import torch.nn as nn
 from torch.utils.data import DataLoader, Dataset
 from tqdm import tqdm
 import yaml
+
+# Ensure project root is in sys.path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from scripts.models import create_model, count_parameters
 
 
 def set_seed(seed):
@@ -128,8 +134,9 @@ class ChestXRayDataset(Dataset):
       img = img[top:bottom, left:right]
 
     # 2. Contrast Enhancement
-    clahe = cv2.createCLAHE(clipLimit=self.clahe_clip, tileGridSize=(8, 8))
-    img = clahe.apply(img)
+    if self.clahe_clip > 0:
+      clahe = cv2.createCLAHE(clipLimit=self.clahe_clip, tileGridSize=(8, 8))
+      img = clahe.apply(img)
     img = cv2.resize(img, (self.img_size, self.img_size))
 
     # Apply spatial shortcut audit masking (after crop + CLAHE + resize to 224, on uint8)
@@ -301,6 +308,26 @@ def main():
       default=0.10,
       help="Border ring thickness fraction (default: 0.10)",
   )
+  parser.add_argument(
+      "--model",
+      type=str,
+      default=None,
+      help="Override model architecture (e.g. custom_cnn, efficientnet_b0, resnet50)",
+  )
+  parser.add_argument(
+      "--loss",
+      type=str,
+      default="focal",
+      choices=["focal", "weighted_bce", "ce"],
+      help="Loss function: focal, weighted_bce, ce (default: focal)",
+  )
+  parser.add_argument(
+      "--clahe",
+      type=str,
+      default="yes",
+      choices=["yes", "no"],
+      help="Apply CLAHE contrast enhancement: yes, no (default: yes)",
+  )
   args = parser.parse_args()
 
   with open(args.config, "r") as f:
@@ -365,12 +392,13 @@ def main():
       " touched)."
   )
 
+  clahe_clip = cfg["dataset"]["clahe_clip"] if args.clahe == "yes" else 0.0
   train_ds = ChestXRayDataset(
       train_df,
       data_root=data_root,
       img_size=cfg["dataset"]["img_size"],
       crop_margin=cfg["dataset"]["crop_margin"],
-      clahe_clip=cfg["dataset"]["clahe_clip"],
+      clahe_clip=clahe_clip,
       is_train=True,
       mask_mode=args.mask_mode,
       mask_ring=args.mask_ring,
@@ -380,7 +408,7 @@ def main():
       data_root=data_root,
       img_size=cfg["dataset"]["img_size"],
       crop_margin=cfg["dataset"]["crop_margin"],
-      clahe_clip=cfg["dataset"]["clahe_clip"],
+      clahe_clip=clahe_clip,
       is_train=False,
       mask_mode=args.mask_mode,
       mask_ring=args.mask_ring,
@@ -396,30 +424,50 @@ def main():
       val_ds, batch_size=batch_size, shuffle=False, num_workers=0
   )
 
-  # Build DenseNet-121
-  model_name = cfg["model"].get("name", "densenet121")
+  # Build Model Architecture
+  model_name = args.model if args.model is not None else cfg["model"].get("name", "densenet121")
   num_classes = cfg["model"].get("num_classes", 2)
-  model = timm.create_model(
+  pretrained = False if "custom" in model_name else cfg["model"].get("pretrained", True)
+  model = create_model(
       model_name,
-      pretrained=cfg["model"].get("pretrained", True),
+      pretrained=pretrained,
       num_classes=num_classes,
   )
   model.to(device)
 
-  criterion = FocalLoss(
-      alpha=cfg["training"]["focal_loss_alpha"],
-      gamma=cfg["training"]["focal_loss_gamma"],
-  )
+  # Loss function configuration
+  if args.loss == "focal":
+    criterion = FocalLoss(
+        alpha=cfg["training"]["focal_loss_alpha"],
+        gamma=cfg["training"]["focal_loss_gamma"],
+    )
+  elif args.loss == "weighted_bce":
+    n_neg = (train_df["label"] == 0).sum()
+    n_pos = (train_df["label"] == 1).sum()
+    w_neg = 1.0
+    w_pos = float(n_neg) / float(n_pos)
+    weight_tensor = torch.tensor([w_neg, w_pos], dtype=torch.float32).to(device)
+    criterion = nn.CrossEntropyLoss(weight=weight_tensor)
+    print(f"[PneumoScan Train] Using Weighted BCE/CE loss: Class 0 weight = 1.0, Class 1 weight = {w_pos:.4f}")
+  else:
+    criterion = nn.CrossEntropyLoss()
+
   scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
 
+  # Checkpoint resolution: never overwrite best_densenet.pth when training other models!
+  model_tag = model_name
   if args.mask_mode != "none":
-    best_ckpt_path = os.path.join(ckpt_dir, f"best_densenet_{args.mask_mode}.pth")
-    best_meta_path = os.path.join(ckpt_dir, f"best_densenet_{args.mask_mode}.json")
-    last_ckpt_path = os.path.join(ckpt_dir, f"last_densenet_{args.mask_mode}.pth")
+    best_ckpt_path = os.path.join(ckpt_dir, f"best_{model_tag}_{args.mask_mode}.pth")
+    best_meta_path = os.path.join(ckpt_dir, f"best_{model_tag}_{args.mask_mode}.json")
+    last_ckpt_path = os.path.join(ckpt_dir, f"last_{model_tag}_{args.mask_mode}.pth")
   else:
-    best_ckpt_path = os.path.join(ckpt_dir, "best_densenet.pth")
-    best_meta_path = os.path.join(ckpt_dir, "best_densenet.json")
-    last_ckpt_path = os.path.join(ckpt_dir, "last_densenet.pth")
+    if cfg["model"].get("weights_path") and args.model is None:
+      best_ckpt_path = cfg["model"]["weights_path"]
+      best_meta_path = best_ckpt_path.replace(".pth", ".json")
+    else:
+      best_ckpt_path = os.path.join(ckpt_dir, f"best_{model_tag}.pth")
+      best_meta_path = os.path.join(ckpt_dir, f"best_{model_tag}.json")
+    last_ckpt_path = os.path.join(ckpt_dir, f"last_{model_tag}.pth")
 
   best_val_auc = -1.0
   best_val_loss = float("inf")
@@ -531,8 +579,9 @@ def main():
         " ==="
     )
     for name, param in model.named_parameters():
-      # Freeze all backbone layers, train only classifier
-      if "classifier" in name:
+      # Freeze all backbone layers, train only classifier / head
+      is_head = any(k in name.lower() for k in ["classifier", "fc", "head"])
+      if is_head:
         param.requires_grad = True
       else:
         param.requires_grad = False

@@ -18,6 +18,46 @@ def load_json_safe(path):
   return None
 
 
+def extract_densenet_metrics(data):
+  """Extracts point estimates, 95% bootstrap CIs, cutoff, and CM from a metrics JSON."""
+  if data is None:
+    return {
+        "test_roc_auc": None,
+        "test_roc_auc_ci_95": None,
+        "sensitivity_recall": None,
+        "sensitivity_recall_ci_95": None,
+        "specificity": None,
+        "specificity_ci_95": None,
+        "f1_score": None,
+        "f1_score_ci_95": None,
+        "operating_threshold": None,
+        "confusion_matrix": None,
+        "status": "pending_gpu_run",
+    }
+
+  metrics = data.get("metrics", {})
+  boot = data.get("bootstrap_95_ci", {})
+
+  def ci_pair(key):
+    entry = boot.get(key, {})
+    lo, hi = entry.get("ci_95_lower"), entry.get("ci_95_upper")
+    return [lo, hi] if lo is not None and hi is not None else None
+
+  return {
+      "test_roc_auc": metrics.get("roc_auc"),
+      "test_roc_auc_ci_95": ci_pair("auc"),
+      "sensitivity_recall": metrics.get("sensitivity_recall"),
+      "sensitivity_recall_ci_95": ci_pair("recall"),
+      "specificity": metrics.get("specificity"),
+      "specificity_ci_95": ci_pair("specificity"),
+      "f1_score": metrics.get("f1_score"),
+      "f1_score_ci_95": ci_pair("f1"),
+      "operating_threshold": data.get("operating_threshold"),
+      "confusion_matrix": data.get("confusion_matrix"),
+      "status": "completed",
+  }
+
+
 def generate_shortcut_audit():
   os.makedirs("results", exist_ok=True)
 
@@ -25,72 +65,22 @@ def generate_shortcut_audit():
   stats_file = "results/shortcut_stats_baseline.json"
   stats_data = load_json_safe(stats_file)
   if stats_data is not None:
-    lr_whole_auc = stats_data.get("whole_image_baseline", {}).get("test_roc_auc", 0.8546)
-    lr_border_auc = stats_data.get("outer_10pct_border_ring_baseline", {}).get("test_roc_auc", 0.8285)
+    lr_whole_auc = stats_data.get("whole_image_baseline", {}).get("test_roc_auc")
+    lr_border_auc = stats_data.get("outer_10pct_border_ring_baseline", {}).get("test_roc_auc")
   else:
-    lr_whole_auc = 0.8546
-    lr_border_auc = 0.8285
+    lr_whole_auc = None
+    lr_border_auc = None
 
-  # 2. Load DenseNet Full Model
-  full_metrics_file = "results/test_metrics.json"
-  full_data = load_json_safe(full_metrics_file)
-  if full_data is not None:
-    dn_full_auc = full_data.get("metrics", {}).get("roc_auc", 0.9967)
-    dn_full_ci = [
-        full_data.get("bootstrap_95_ci", {}).get("auc", {}).get("ci_95_lower", 0.9941),
-        full_data.get("bootstrap_95_ci", {}).get("auc", {}).get("ci_95_upper", 0.9989),
-    ]
-    dn_full_sens = full_data.get("metrics", {}).get("sensitivity_recall", 0.9799)
-    dn_full_spec = full_data.get("metrics", {}).get("specificity", 0.9674)
-    dn_full_thresh = full_data.get("operating_threshold", 0.5672)
-  else:
-    dn_full_auc = 0.9967
-    dn_full_ci = [0.9941, 0.9989]
-    dn_full_sens = 0.9799
-    dn_full_spec = 0.9674
-    dn_full_thresh = 0.5672
+  # 2. Load DenseNet Models (Full, Border-Only, Center-Only)
+  full_summary = extract_densenet_metrics(load_json_safe("results/test_metrics.json"))
+  border_summary = extract_densenet_metrics(load_json_safe("results/audit_border_only_metrics.json"))
+  center_summary = extract_densenet_metrics(load_json_safe("results/audit_center_only_metrics.json"))
 
-  # 3. Load Border-Only Audit Model
-  border_file = "results/audit_border_only_metrics.json"
-  border_data = load_json_safe(border_file)
-  if border_data is not None:
-    border_auc = border_data.get("metrics", {}).get("roc_auc")
-    border_ci = [
-        border_data.get("bootstrap_95_ci", {}).get("auc", {}).get("ci_95_lower"),
-        border_data.get("bootstrap_95_ci", {}).get("auc", {}).get("ci_95_upper"),
-    ]
-    border_sens = border_data.get("metrics", {}).get("sensitivity_recall")
-    border_spec = border_data.get("metrics", {}).get("specificity")
-    border_thresh = border_data.get("operating_threshold")
-    border_status = "evaluated"
-  else:
-    border_auc = None
-    border_ci = None
-    border_sens = None
-    border_spec = None
-    border_thresh = None
-    border_status = "pending_colab_run"
-
-  # 4. Load Center-Only Audit Model
-  center_file = "results/audit_center_only_metrics.json"
-  center_data = load_json_safe(center_file)
-  if center_data is not None:
-    center_auc = center_data.get("metrics", {}).get("roc_auc")
-    center_ci = [
-        center_data.get("bootstrap_95_ci", {}).get("auc", {}).get("ci_95_lower"),
-        center_data.get("bootstrap_95_ci", {}).get("auc", {}).get("ci_95_upper"),
-    ]
-    center_sens = center_data.get("metrics", {}).get("sensitivity_recall")
-    center_spec = center_data.get("metrics", {}).get("specificity")
-    center_thresh = center_data.get("operating_threshold")
-    center_status = "evaluated"
-  else:
-    center_auc = None
-    center_ci = None
-    center_sens = None
-    center_spec = None
-    center_thresh = None
-    center_status = "pending_colab_run"
+  dn_full_auc = full_summary["test_roc_auc"]
+  border_auc = border_summary["test_roc_auc"]
+  border_status = border_summary["status"]
+  center_auc = center_summary["test_roc_auc"]
+  center_status = center_summary["status"]
 
   # Assemble audit JSON
   audit_dict = {
@@ -122,12 +112,7 @@ def generate_shortcut_audit():
               "input_region": "Outer 10% Border Ring (Interior Zeroed)",
               "mask_mode": "border_only",
               "mask_ring": 0.10,
-              "test_roc_auc": border_auc,
-              "test_roc_auc_ci_95": border_ci,
-              "sensitivity_recall": border_sens,
-              "specificity": border_spec,
-              "operating_threshold": border_thresh,
-              "status": border_status,
+              **border_summary,
           },
           "densenet_center_only": {
               "model_name": "DenseNet-121 (Center Only)",
@@ -135,22 +120,13 @@ def generate_shortcut_audit():
               "input_region": "Center Field Only (Outer 10% Ring Zeroed)",
               "mask_mode": "center_only",
               "mask_ring": 0.10,
-              "test_roc_auc": center_auc,
-              "test_roc_auc_ci_95": center_ci,
-              "sensitivity_recall": center_sens,
-              "specificity": center_spec,
-              "operating_threshold": center_thresh,
-              "status": center_status,
+              **center_summary,
           },
           "densenet_full": {
               "model_name": "DenseNet-121 (Full Image)",
               "model_type": "DenseNet-121 (Full Image with 5% border crop + CLAHE preprocessing)",
               "input_region": "Full Image (5% border crop + CLAHE preprocessing)",
-              "test_roc_auc": dn_full_auc,
-              "test_roc_auc_ci_95": dn_full_ci,
-              "sensitivity_recall": dn_full_sens,
-              "specificity": dn_full_spec,
-              "operating_threshold": dn_full_thresh,
+              **full_summary,
               "status": "evaluated",
           },
       },
@@ -186,8 +162,8 @@ def generate_shortcut_audit():
   colors = [
       "#64748b",  # slate
       "#94a3b8",  # light slate
-      "#f97316" if border_status == "evaluated" else "#e2e8f0",  # orange / gray
-      "#3b82f6" if center_status == "evaluated" else "#e2e8f0",  # blue / gray
+      "#f97316" if border_status in ("evaluated", "completed") else "#e2e8f0",  # orange / gray
+      "#3b82f6" if center_status in ("evaluated", "completed") else "#e2e8f0",  # blue / gray
       "#10b981",  # emerald
   ]
 
@@ -205,7 +181,7 @@ def generate_shortcut_audit():
   ax.grid(axis="y", linestyle=":", alpha=0.5)
 
   for idx, (bar, auc_val, status) in enumerate(zip(bars, aucs, statuses)):
-    if status == "evaluated":
+    if status in ("evaluated", "completed"):
       height = bar.get_height()
       ax.annotate(
           f"{auc_val:.4f}",

@@ -2,7 +2,10 @@ import argparse
 from datetime import datetime
 import json
 import os
+from pathlib import Path
 import random
+import sys
+import time
 import cv2
 import numpy as np
 import pandas as pd
@@ -13,6 +16,10 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset
 from tqdm import tqdm
 import yaml
+
+# Ensure project root is in sys.path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from scripts.models import create_model, count_parameters
 
 
 def set_seed(seed=42):
@@ -76,8 +83,9 @@ class TestDataset(Dataset):
     if bottom > top and right > left:
       img = img[top:bottom, left:right]
 
-    clahe = cv2.createCLAHE(clipLimit=self.clahe_clip, tileGridSize=(8, 8))
-    img = clahe.apply(img)
+    if self.clahe_clip > 0:
+      clahe = cv2.createCLAHE(clipLimit=self.clahe_clip, tileGridSize=(8, 8))
+      img = clahe.apply(img)
     img = cv2.resize(img, (self.img_size, self.img_size))
 
     # Apply spatial shortcut audit masking (after crop + CLAHE + resize to 224, on uint8)
@@ -165,6 +173,8 @@ def run_evaluation(
     mask_ring=0.10,
     ckpt_path=None,
     thresholds_path=None,
+    predictions_path=None,
+    clahe=None,
 ):
   with open(config_path, "r") as f:
     cfg = yaml.safe_load(f)
@@ -172,42 +182,50 @@ def run_evaluation(
   seed = cfg.get("seed", 42)
   set_seed(seed)
   device = torch.device("cpu")
-  print(f"[PneumoScan Evaluate] Evaluating on device: {device} | mask_mode: {mask_mode} (ring: {mask_ring})")
+  clahe_clip = 0.0 if clahe == "no" else (cfg["dataset"].get("clahe_clip", 2.0) or 2.0 if clahe == "yes" else cfg["dataset"].get("clahe_clip", 2.0))
+  print(f"[PneumoScan Evaluate] Evaluating on device: {device} | mask_mode: {mask_mode} (ring: {mask_ring}) | clahe_clip: {clahe_clip}")
 
   manifest_path = cfg["dataset"]["manifest_path"]
   df = pd.read_csv(manifest_path)
   test_df = df[df["split"] == "test"].reset_index(drop=True)
   print(f"[PneumoScan Evaluate] Loaded test split: {len(test_df)} images across {test_df['patient_id'].nunique()} unique patients")
 
+  model_name = cfg["model"].get("name", "densenet121")
+  num_classes = cfg["model"].get("num_classes", 2)
+
   if mask_mode != "none":
-    weights_path = ckpt_path if ckpt_path is not None else f"models/best_densenet_{mask_mode}.pth"
+    weights_path = ckpt_path if ckpt_path is not None else f"models/best_{model_name}_{mask_mode}.pth"
     actual_thresholds_path = thresholds_path if thresholds_path is not None else f"results/audit_{mask_mode}_thresholds.json"
     actual_output_json = output_json if output_json is not None else f"results/audit_{mask_mode}_test.json"
     cm_json_path = f"results/audit_{mask_mode}_confusion_matrix.json"
     test_metrics_path = f"results/audit_{mask_mode}_metrics.json"
-    csv_output_path = f"results/audit_{mask_mode}_predictions.csv"
+    csv_output_path = predictions_path if predictions_path is not None else f"results/audit_{mask_mode}_predictions.csv"
   else:
-    weights_path = ckpt_path if ckpt_path is not None else cfg["model"].get("weights_path", "models/best_densenet.pth")
-    actual_thresholds_path = thresholds_path if thresholds_path is not None else cfg.get("threshold_tuning", {}).get("output_path", "results/thresholds.json")
-    actual_output_json = output_json if output_json is not None else "results/densenet121_test.json"
-    cm_json_path = cfg.get("evaluation", {}).get("confusion_matrix_path", "results/confusion_matrix.json")
-    test_metrics_path = cfg.get("evaluation", {}).get("test_metrics_path", "results/test_metrics.json")
-    csv_output_path = "results/test_predictions.csv"
-
-  model_name = cfg["model"].get("name", "densenet121")
-  num_classes = cfg["model"].get("num_classes", 2)
+    weights_path = ckpt_path if ckpt_path is not None else cfg["model"].get("weights_path", f"models/best_{model_name}.pth")
+    if model_name != "densenet121":
+      actual_thresholds_path = thresholds_path if thresholds_path is not None else cfg.get("threshold_tuning", {}).get("output_path", f"results/comparison/{model_name}_thresholds.json")
+      actual_output_json = output_json if output_json is not None else cfg.get("evaluation", {}).get("output_path", f"results/comparison/{model_name}_test.json")
+      cm_json_path = cfg.get("evaluation", {}).get("confusion_matrix_path", f"results/comparison/{model_name}_confusion_matrix.json")
+      test_metrics_path = cfg.get("evaluation", {}).get("test_metrics_path", f"results/comparison/{model_name}_metrics.json")
+      csv_output_path = predictions_path if predictions_path is not None else cfg.get("evaluation", {}).get("predictions_path", f"results/comparison/{model_name}_predictions.csv")
+    else:
+      actual_thresholds_path = thresholds_path if thresholds_path is not None else cfg.get("threshold_tuning", {}).get("output_path", "results/thresholds.json")
+      actual_output_json = output_json if output_json is not None else cfg.get("evaluation", {}).get("output_path", "results/densenet121_test.json")
+      cm_json_path = cfg.get("evaluation", {}).get("confusion_matrix_path", "results/confusion_matrix.json")
+      test_metrics_path = cfg.get("evaluation", {}).get("test_metrics_path", "results/test_metrics.json")
+      csv_output_path = predictions_path if predictions_path is not None else cfg.get("evaluation", {}).get("predictions_path", "results/test_predictions.csv")
 
   has_custom_weights = os.path.exists(weights_path)
   if has_custom_weights:
     print(f"[PneumoScan Evaluate] Loading trained checkpoint from: {weights_path}")
     checkpoint_status = f"Trained checkpoint loaded from {weights_path}"
-    model = timm.create_model(model_name, pretrained=False, num_classes=num_classes)
+    model = create_model(model_name, pretrained=False, num_classes=num_classes)
     model.load_state_dict(torch.load(weights_path, map_location=device))
   else:
     print(f"[PneumoScan Evaluate] WARNING: Checkpoint '{weights_path}' does NOT exist.")
-    print("[PneumoScan Evaluate] Loading ImageNet-pretrained DenseNet-121 baseline with default 2-class head (as app/engine.py does).")
-    checkpoint_status = "Untrained baseline (ImageNet pretrained backbone with random 2-class head)"
-    model = timm.create_model(model_name, pretrained=True, num_classes=num_classes)
+    checkpoint_status = f"Untrained baseline ({model_name} with random 2-class head)"
+    pretrained = False if "custom" in model_name else True
+    model = create_model(model_name, pretrained=pretrained, num_classes=num_classes)
 
   model.to(device)
   model.eval()
@@ -216,7 +234,7 @@ def run_evaluation(
       test_df,
       img_size=cfg["dataset"]["img_size"],
       crop_margin=cfg["dataset"]["crop_margin"],
-      clahe_clip=cfg["dataset"]["clahe_clip"],
+      clahe_clip=clahe_clip,
       mask_mode=mask_mode,
       mask_ring=mask_ring,
   )
@@ -325,13 +343,35 @@ def run_evaluation(
       "probability": np.round(all_probs, 6),
       "predicted_label": y_pred_op,
   })
-  os.makedirs("results", exist_ok=True)
+  os.makedirs(os.path.dirname(csv_output_path) or "results", exist_ok=True)
   preds_df.to_csv(csv_output_path, index=False)
   print(f"[PneumoScan Evaluate] Per-image test predictions saved to: {csv_output_path}")
 
-  # 5. Assemble JSON outputs
+  # 5. Model Parameters and CPU Latency Benchmark
+  param_count = count_parameters(model)
+  print(f"[PneumoScan Evaluate] Model parameters: {param_count:,}")
+  print("[PneumoScan Evaluate] Benchmarking CPU inference latency (50 iterations, batch size 1)...")
+  model_cpu = create_model(model_name, pretrained=False, num_classes=num_classes)
+  if has_custom_weights:
+    model_cpu.load_state_dict(torch.load(weights_path, map_location="cpu"))
+  model_cpu.eval()
+  dummy = torch.randn(1, 3, cfg["dataset"]["img_size"], cfg["dataset"]["img_size"])
+  with torch.no_grad():
+    for _ in range(10):
+      _ = model_cpu(dummy)
+    t0 = time.perf_counter()
+    n_latency_runs = 50
+    for _ in range(n_latency_runs):
+      _ = model_cpu(dummy)
+    cpu_latency_ms = ((time.perf_counter() - t0) / n_latency_runs) * 1000.0
+  print(f"[PneumoScan Evaluate] Measured CPU latency: {cpu_latency_ms:.2f} ms/image")
+
+  # 6. Assemble JSON outputs
   out_data = {
       "timestamp": datetime.now().isoformat(),
+      "model_name": model_name,
+      "parameters_count": param_count,
+      "cpu_latency_ms_per_image": round(cpu_latency_ms, 2),
       "config_file": config_path,
       "mask_mode": mask_mode,
       "mask_ring": mask_ring,
@@ -401,6 +441,7 @@ def run_evaluation(
   }
 
   # Write results/confusion_matrix.json (or audit CM)
+  os.makedirs(os.path.dirname(cm_json_path), exist_ok=True)
   with open(cm_json_path, "w") as f:
     json.dump({
         "operating_threshold": eval_threshold,
@@ -412,6 +453,7 @@ def run_evaluation(
     }, f, indent=2)
 
   # Write results/test_metrics.json (or audit metrics)
+  os.makedirs(os.path.dirname(test_metrics_path), exist_ok=True)
   with open(test_metrics_path, "w") as f:
     json.dump(out_data, f, indent=2)
 
@@ -476,6 +518,8 @@ if __name__ == "__main__":
   parser.add_argument("--thresholds_path", type=str, default=None)
   parser.add_argument("--mask_mode", type=str, default="none", choices=["none", "border_only", "center_only"])
   parser.add_argument("--mask_ring", type=float, default=0.10)
+  parser.add_argument("--predictions_path", type=str, default=None)
+  parser.add_argument("--clahe", type=str, default=None, choices=["yes", "no"], help="Override CLAHE preprocessing: yes or no")
   args = parser.parse_args()
   run_evaluation(
       config_path=args.config,
@@ -484,4 +528,6 @@ if __name__ == "__main__":
       mask_ring=args.mask_ring,
       ckpt_path=args.ckpt_path,
       thresholds_path=args.thresholds_path,
+      predictions_path=args.predictions_path,
+      clahe=args.clahe,
   )
