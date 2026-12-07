@@ -166,131 +166,13 @@ def patient_level_bootstrap(test_df, y_prob, n_bootstraps=1000, seed=42, thresho
   return ci_results
 
 
-def run_evaluation(
-    config_path="configs/densenet121.yaml",
-    output_json=None,
-    mask_mode="none",
-    mask_ring=0.10,
-    ckpt_path=None,
-    thresholds_path=None,
-    predictions_path=None,
-    clahe=None,
-):
-  with open(config_path, "r") as f:
-    cfg = yaml.safe_load(f)
-
-  seed = cfg.get("seed", 42)
-  set_seed(seed)
-  device = torch.device("cpu")
-  clahe_clip = 0.0 if clahe == "no" else (cfg["dataset"].get("clahe_clip", 2.0) or 2.0 if clahe == "yes" else cfg["dataset"].get("clahe_clip", 2.0))
-  print(f"[PneumoScan Evaluate] Evaluating on device: {device} | mask_mode: {mask_mode} (ring: {mask_ring}) | clahe_clip: {clahe_clip}")
-
-  manifest_path = cfg["dataset"]["manifest_path"]
-  df = pd.read_csv(manifest_path)
-  test_df = df[df["split"] == "test"].reset_index(drop=True)
-  print(f"[PneumoScan Evaluate] Loaded test split: {len(test_df)} images across {test_df['patient_id'].nunique()} unique patients")
-
-  model_name = cfg["model"].get("name", "densenet121")
-  num_classes = cfg["model"].get("num_classes", 2)
-
-  if mask_mode != "none":
-    weights_path = ckpt_path if ckpt_path is not None else f"models/best_{model_name}_{mask_mode}.pth"
-    actual_thresholds_path = thresholds_path if thresholds_path is not None else f"results/audit_{mask_mode}_thresholds.json"
-    actual_output_json = output_json if output_json is not None else f"results/audit_{mask_mode}_test.json"
-    cm_json_path = f"results/audit_{mask_mode}_confusion_matrix.json"
-    test_metrics_path = f"results/audit_{mask_mode}_metrics.json"
-    csv_output_path = predictions_path if predictions_path is not None else f"results/audit_{mask_mode}_predictions.csv"
-  else:
-    weights_path = ckpt_path if ckpt_path is not None else cfg["model"].get("weights_path", f"models/best_{model_name}.pth")
-    if model_name != "densenet121":
-      actual_thresholds_path = thresholds_path if thresholds_path is not None else cfg.get("threshold_tuning", {}).get("output_path", f"results/comparison/{model_name}_thresholds.json")
-      actual_output_json = output_json if output_json is not None else cfg.get("evaluation", {}).get("output_path", f"results/comparison/{model_name}_test.json")
-      cm_json_path = cfg.get("evaluation", {}).get("confusion_matrix_path", f"results/comparison/{model_name}_confusion_matrix.json")
-      test_metrics_path = cfg.get("evaluation", {}).get("test_metrics_path", f"results/comparison/{model_name}_metrics.json")
-      csv_output_path = predictions_path if predictions_path is not None else cfg.get("evaluation", {}).get("predictions_path", f"results/comparison/{model_name}_predictions.csv")
-    else:
-      actual_thresholds_path = thresholds_path if thresholds_path is not None else cfg.get("threshold_tuning", {}).get("output_path", "results/thresholds.json")
-      actual_output_json = output_json if output_json is not None else cfg.get("evaluation", {}).get("output_path", "results/densenet121_test.json")
-      cm_json_path = cfg.get("evaluation", {}).get("confusion_matrix_path", "results/confusion_matrix.json")
-      test_metrics_path = cfg.get("evaluation", {}).get("test_metrics_path", "results/test_metrics.json")
-      csv_output_path = predictions_path if predictions_path is not None else cfg.get("evaluation", {}).get("predictions_path", "results/test_predictions.csv")
-
-  has_custom_weights = os.path.exists(weights_path)
-  if has_custom_weights:
-    print(f"[PneumoScan Evaluate] Loading trained checkpoint from: {weights_path}")
-    checkpoint_status = f"Trained checkpoint loaded from {weights_path}"
-    model = create_model(model_name, pretrained=False, num_classes=num_classes)
-    model.load_state_dict(torch.load(weights_path, map_location=device))
-  else:
-    print(f"[PneumoScan Evaluate] WARNING: Checkpoint '{weights_path}' does NOT exist.")
-    checkpoint_status = f"Untrained baseline ({model_name} with random 2-class head)"
-    pretrained = False if "custom" in model_name else True
-    model = create_model(model_name, pretrained=pretrained, num_classes=num_classes)
-
-  model.to(device)
-  model.eval()
-
-  test_ds = TestDataset(
-      test_df,
-      img_size=cfg["dataset"]["img_size"],
-      crop_margin=cfg["dataset"]["crop_margin"],
-      clahe_clip=clahe_clip,
-      mask_mode=mask_mode,
-      mask_ring=mask_ring,
-  )
-  test_loader = DataLoader(test_ds, batch_size=16, shuffle=False, num_workers=0)
-
-  all_probs = []
-  all_labels = []
-
-  print("[PneumoScan Evaluate] Computing predictions across test set...")
-  with torch.no_grad():
-    for imgs, labels in tqdm(test_loader, desc="Testing"):
-      imgs = imgs.to(device)
-      outputs = model(imgs)
-      probs = F.softmax(outputs, dim=1)[:, 1].cpu().numpy()
-      all_probs.extend(probs)
-      all_labels.extend(labels.numpy())
-
-  all_probs = np.array(all_probs)
-  all_labels = np.array(all_labels)
-
-  # 1. Point estimates
-  thresholds_path = actual_thresholds_path
-  t_low = 0.5
-  t_high = 0.5
-  band_empty = False
-  if os.path.exists(thresholds_path):
-    try:
-      with open(thresholds_path, "r") as f:
-        t_data = json.load(f)
-      t_low = float(t_data.get("t_low", 0.5))
-      t_high = float(t_data.get("t_high", 0.5))
-      band_empty = bool(t_data.get("band_empty", t_low >= t_high))
-    except Exception as e:
-      print(f"[Notice] Could not load thresholds: {e}")
-
+def _compute_triage_info(all_probs, t_low, t_high, band_empty):
   is_single_cutoff = band_empty or (t_low >= t_high)
-  eval_threshold = t_high  # Operating cutoff from validation tuning
-
-  # Compute metrics from ONE saved probability array (all_probs)
-  point_metrics_op = compute_metrics(all_labels, all_probs, threshold=eval_threshold)
-  point_metrics_05 = compute_metrics(all_labels, all_probs, threshold=0.5)
-
-  # 2. Patient-level bootstrap (1,000 resamples) at operating cutoff
-  print(f"[PneumoScan Evaluate] Running 1,000 patient-level bootstrap resamples at cutoff {eval_threshold:.4f} (seed={seed})...")
-  bootstrap_ci = patient_level_bootstrap(test_df, all_probs, n_bootstraps=1000, seed=seed, threshold=eval_threshold)
-
-  # 3. Derive triage distribution strictly from the same all_probs array
-  y_pred_op = (all_probs >= eval_threshold).astype(int)
-  cm_op = point_metrics_op["confusion_matrix"]
-  tn, fp, fn, tp = cm_op["true_negatives"], cm_op["false_positives"], cm_op["false_negatives"], cm_op["true_positives"]
-
+  eval_threshold = t_high
   if is_single_cutoff:
-    pneumonia_count = int(tp + fp)  # exactly matches (all_probs >= eval_threshold).sum()
-    normal_count = int(tn + fn)     # exactly matches (all_probs < eval_threshold).sum()
-    inconclusive_count = 0
-    triage_info = {
+    pneumonia_count = int((all_probs >= eval_threshold).sum())
+    normal_count = int((all_probs < eval_threshold).sum())
+    return {
         "mode": "single_cutoff",
         "band_empty": True,
         "cutoff": eval_threshold,
@@ -303,72 +185,55 @@ def run_evaluation(
         "inconclusive_count": 0,
         "inconclusive_percentage": 0.0,
         "uncertain_referral_percentage": 0.0,
-    }
-  else:
-    pneumonia_count = int((all_probs > t_high).sum())
-    normal_count = int((all_probs < t_low).sum())
-    inconclusive_count = int(((all_probs >= t_low) & (all_probs <= t_high)).sum())
-    uncertain_pct = round((inconclusive_count / len(all_probs)) * 100.0, 2)
-    triage_info = {
-        "mode": "dual_threshold_band",
-        "band_empty": False,
-        "t_low": t_low,
-        "t_high": t_high,
-        "pneumonia_count": pneumonia_count,
-        "pneumonia_percentage": round((pneumonia_count / len(all_probs)) * 100.0, 2),
-        "normal_count": normal_count,
-        "normal_percentage": round((normal_count / len(all_probs)) * 100.0, 2),
-        "inconclusive_count": inconclusive_count,
-        "inconclusive_percentage": uncertain_pct,
-        "uncertain_referral_percentage": uncertain_pct,
-    }
+    }, True
+  pneumonia_count = int((all_probs > t_high).sum())
+  normal_count = int((all_probs < t_low).sum())
+  inconclusive_count = int(((all_probs >= t_low) & (all_probs <= t_high)).sum())
+  uncertain_pct = round((inconclusive_count / len(all_probs)) * 100.0, 2)
+  return {
+      "mode": "dual_threshold_band",
+      "band_empty": False,
+      "t_low": t_low,
+      "t_high": t_high,
+      "pneumonia_count": pneumonia_count,
+      "pneumonia_percentage": round((pneumonia_count / len(all_probs)) * 100.0, 2),
+      "normal_count": normal_count,
+      "normal_percentage": round((normal_count / len(all_probs)) * 100.0, 2),
+      "inconclusive_count": inconclusive_count,
+      "inconclusive_percentage": uncertain_pct,
+      "uncertain_referral_percentage": uncertain_pct,
+  }, False
 
-  # 4. Save per-image predictions to results/test_predictions.csv
-  def get_subtype(fn):
-    fn_lower = str(fn).lower()
-    if "bacteria" in fn_lower:
-      return "BACTERIA"
-    elif "virus" in fn_lower:
-      return "VIRUS"
-    elif "normal" in fn_lower:
-      return "NORMAL"
-    return "UNKNOWN"
 
-  subtypes = [get_subtype(f) for f in test_df["filename"]]
-  preds_df = pd.DataFrame({
-      "filepath": test_df["filepath"],
-      "patient": test_df["patient_id"],
-      "true_label": test_df["label"],
-      "subtype": subtypes,
-      "probability": np.round(all_probs, 6),
-      "predicted_label": y_pred_op,
-  })
-  os.makedirs(os.path.dirname(csv_output_path) or "results", exist_ok=True)
-  preds_df.to_csv(csv_output_path, index=False)
-  print(f"[PneumoScan Evaluate] Per-image test predictions saved to: {csv_output_path}")
+def _build_eval_payload(
+    sub_df,
+    y_true,
+    probs,
+    t_low,
+    t_high,
+    band_empty,
+    seed,
+    model_name,
+    param_count,
+    cpu_latency_ms,
+    config_path,
+    mask_mode,
+    mask_ring,
+    checkpoint_status,
+    weights_path,
+    has_custom_weights,
+    cohort_name="all",
+):
+  eval_threshold = t_high
+  point_metrics_op = compute_metrics(y_true, probs, threshold=eval_threshold)
+  point_metrics_05 = compute_metrics(y_true, probs, threshold=0.5)
+  bootstrap_ci = patient_level_bootstrap(sub_df.reset_index(drop=True), probs, n_bootstraps=1000, seed=seed, threshold=eval_threshold)
+  triage_info, is_single_cutoff = _compute_triage_info(probs, t_low, t_high, band_empty)
+  cm_op = point_metrics_op["confusion_matrix"]
 
-  # 5. Model Parameters and CPU Latency Benchmark
-  param_count = count_parameters(model)
-  print(f"[PneumoScan Evaluate] Model parameters: {param_count:,}")
-  print("[PneumoScan Evaluate] Benchmarking CPU inference latency (50 iterations, batch size 1)...")
-  model_cpu = create_model(model_name, pretrained=False, num_classes=num_classes)
-  if has_custom_weights:
-    model_cpu.load_state_dict(torch.load(weights_path, map_location="cpu"))
-  model_cpu.eval()
-  dummy = torch.randn(1, 3, cfg["dataset"]["img_size"], cfg["dataset"]["img_size"])
-  with torch.no_grad():
-    for _ in range(10):
-      _ = model_cpu(dummy)
-    t0 = time.perf_counter()
-    n_latency_runs = 50
-    for _ in range(n_latency_runs):
-      _ = model_cpu(dummy)
-    cpu_latency_ms = ((time.perf_counter() - t0) / n_latency_runs) * 1000.0
-  print(f"[PneumoScan Evaluate] Measured CPU latency: {cpu_latency_ms:.2f} ms/image")
-
-  # 6. Assemble JSON outputs
-  out_data = {
+  return {
       "timestamp": datetime.now().isoformat(),
+      "cohort": cohort_name,
       "model_name": model_name,
       "parameters_count": param_count,
       "cpu_latency_ms_per_image": round(cpu_latency_ms, 2),
@@ -378,11 +243,14 @@ def run_evaluation(
       "checkpoint_status": checkpoint_status,
       "weights_path": weights_path if has_custom_weights else None,
       "operating_threshold": eval_threshold,
-      "test_samples_count": len(test_df),
-      "test_samples_total": len(test_df),
-      "test_unique_patients_count": int(test_df["patient_id"].nunique()),
-      "test_pneumonia_cases": int((all_labels == 1).sum()),
-      "test_normal_cases": int((all_labels == 0).sum()),
+      "t_low": t_low,
+      "t_high": t_high,
+      "band_empty": is_single_cutoff,
+      "test_samples_count": len(sub_df),
+      "test_samples_total": len(sub_df),
+      "test_unique_patients_count": int(sub_df["patient_id"].nunique()),
+      "test_pneumonia_cases": int((y_true == 1).sum()),
+      "test_normal_cases": int((y_true == 0).sum()),
       "metrics": {
           "roc_auc": round(point_metrics_op["auc"], 4) if point_metrics_op["auc"] is not None else None,
           "sensitivity_recall": round(point_metrics_op["recall"], 4),
@@ -439,6 +307,233 @@ def run_evaluation(
       "triage_distribution": triage_info,
       "three_tier_triage": triage_info,
   }
+
+
+def run_evaluation(
+    config_path="configs/densenet121.yaml",
+    output_json=None,
+    mask_mode="none",
+    mask_ring=0.10,
+    ckpt_path=None,
+    thresholds_path=None,
+    predictions_path=None,
+    clahe=None,
+    device_arg="cpu",
+):
+  with open(config_path, "r") as f:
+    cfg = yaml.safe_load(f)
+
+  seed = cfg.get("seed", 42)
+  set_seed(seed)
+  if device_arg == "auto":
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+  else:
+    device = torch.device(device_arg)
+  clahe_clip = 0.0 if clahe == "no" else (cfg["dataset"].get("clahe_clip", 2.0) or 2.0 if clahe == "yes" else cfg["dataset"].get("clahe_clip", 2.0))
+  print(f"[PneumoScan Evaluate] Evaluating on device: {device} | mask_mode: {mask_mode} (ring: {mask_ring}) | clahe_clip: {clahe_clip}")
+
+  manifest_path = cfg["dataset"]["manifest_path"]
+  df = pd.read_csv(manifest_path)
+  test_df = df[df["split"] == "test"].reset_index(drop=True)
+  print(f"[PneumoScan Evaluate] Loaded test split: {len(test_df)} images across {test_df['patient_id'].nunique()} unique patients")
+
+  model_name = cfg["model"].get("name", "densenet121")
+  num_classes = cfg["model"].get("num_classes", 2)
+
+  if mask_mode != "none":
+    weights_path = ckpt_path if ckpt_path is not None else f"models/best_{model_name}_{mask_mode}.pth"
+    actual_thresholds_path = thresholds_path if thresholds_path is not None else f"results/audit_{mask_mode}_thresholds.json"
+    actual_output_json = output_json if output_json is not None else f"results/audit_{mask_mode}_test.json"
+    cm_json_path = f"results/audit_{mask_mode}_confusion_matrix.json"
+    test_metrics_path = f"results/audit_{mask_mode}_metrics.json"
+    csv_output_path = predictions_path if predictions_path is not None else f"results/audit_{mask_mode}_predictions.csv"
+  else:
+    weights_path = ckpt_path if ckpt_path is not None else cfg["model"].get("weights_path", f"models/best_{model_name}.pth")
+    if model_name != "densenet121":
+      actual_thresholds_path = thresholds_path if thresholds_path is not None else cfg.get("threshold_tuning", {}).get("output_path", f"results/comparison/{model_name}_thresholds.json")
+      actual_output_json = output_json if output_json is not None else cfg.get("evaluation", {}).get("output_path", f"results/comparison/{model_name}_test.json")
+      cm_json_path = cfg.get("evaluation", {}).get("confusion_matrix_path", f"results/comparison/{model_name}_confusion_matrix.json")
+      test_metrics_path = cfg.get("evaluation", {}).get("test_metrics_path", f"results/comparison/{model_name}_metrics.json")
+      csv_output_path = predictions_path if predictions_path is not None else cfg.get("evaluation", {}).get("predictions_path", f"results/comparison/{model_name}_predictions.csv")
+    else:
+      actual_thresholds_path = thresholds_path if thresholds_path is not None else cfg.get("threshold_tuning", {}).get("output_path", "results/thresholds.json")
+      actual_output_json = output_json if output_json is not None else cfg.get("evaluation", {}).get("output_path", "results/densenet121_test.json")
+      cm_json_path = cfg.get("evaluation", {}).get("confusion_matrix_path", "results/confusion_matrix.json")
+      test_metrics_path = cfg.get("evaluation", {}).get("test_metrics_path", "results/test_metrics.json")
+      csv_output_path = predictions_path if predictions_path is not None else cfg.get("evaluation", {}).get("predictions_path", "results/test_predictions.csv")
+
+  has_custom_weights = os.path.exists(weights_path)
+  if has_custom_weights:
+    print(f"[PneumoScan Evaluate] Loading trained checkpoint from: {weights_path}")
+    checkpoint_status = f"Trained checkpoint loaded from {weights_path}"
+    model = create_model(model_name, pretrained=False, num_classes=num_classes)
+    model.load_state_dict(torch.load(weights_path, map_location=device))
+  else:
+    print(f"[PneumoScan Evaluate] WARNING: Checkpoint '{weights_path}' does NOT exist.")
+    checkpoint_status = f"Untrained baseline ({model_name} with random 2-class head)"
+    pretrained = False if "custom" in model_name else True
+    model = create_model(model_name, pretrained=pretrained, num_classes=num_classes)
+
+  model.to(device)
+  model.eval()
+
+  test_ds = TestDataset(
+      test_df,
+      img_size=cfg["dataset"]["img_size"],
+      crop_margin=cfg["dataset"]["crop_margin"],
+      clahe_clip=clahe_clip,
+      mask_mode=mask_mode,
+      mask_ring=mask_ring,
+  )
+  test_loader = DataLoader(test_ds, batch_size=32, shuffle=False, num_workers=0)
+
+  all_probs = []
+  all_labels = []
+
+  print("[PneumoScan Evaluate] Computing predictions across test set...")
+  with torch.no_grad():
+    for imgs, labels in tqdm(test_loader, desc="Testing"):
+      imgs = imgs.to(device)
+      outputs = model(imgs)
+      probs = F.softmax(outputs, dim=1)[:, 1].cpu().numpy()
+      all_probs.extend(probs)
+      all_labels.extend(labels.numpy())
+
+  all_probs = np.array(all_probs)
+  all_labels = np.array(all_labels)
+
+  # 1. Load threshold configuration (supports overall + optional per-cohort thresholds)
+  thresholds_path = actual_thresholds_path
+  t_low = 0.5
+  t_high = 0.5
+  band_empty = False
+  t_data = {}
+  if os.path.exists(thresholds_path):
+    try:
+      with open(thresholds_path, "r") as f:
+        t_data = json.load(f)
+      t_low = float(t_data.get("t_low", 0.5))
+      t_high = float(t_data.get("t_high", 0.5))
+      band_empty = bool(t_data.get("band_empty", t_low >= t_high))
+    except Exception as e:
+      print(f"[Notice] Could not load thresholds: {e}")
+
+  # 2. Save per-image predictions to CSV
+  def get_subtype(row):
+    fn_lower = str(row.get("filename", "")).lower()
+    if "bacteria" in fn_lower:
+      return "BACTERIA"
+    elif "virus" in fn_lower:
+      return "VIRUS"
+    elif "normal" in fn_lower:
+      return "NORMAL"
+    if "detailed_class" in row and pd.notna(row["detailed_class"]):
+      return str(row["detailed_class"])
+    return "UNKNOWN"
+
+  y_pred_op = (all_probs >= t_high).astype(int)
+  subtypes = [get_subtype(r) for _, r in test_df.iterrows()]
+  preds_dict = {
+      "filepath": test_df["filepath"],
+      "patient": test_df["patient_id"],
+      "true_label": test_df["label"],
+      "subtype": subtypes,
+      "probability": np.round(all_probs, 6),
+      "predicted_label": y_pred_op,
+  }
+  for extra_col in ["cohort", "view_position", "age_years", "detailed_class", "num_boxes", "bboxes_json"]:
+    if extra_col in test_df.columns:
+      preds_dict[extra_col] = test_df[extra_col]
+  preds_df = pd.DataFrame(preds_dict)
+  os.makedirs(os.path.dirname(csv_output_path) or "results", exist_ok=True)
+  preds_df.to_csv(csv_output_path, index=False)
+  print(f"[PneumoScan Evaluate] Per-image test predictions saved to: {csv_output_path}")
+
+  # 3. Model Parameters and CPU Latency Benchmark
+  param_count = count_parameters(model)
+  print(f"[PneumoScan Evaluate] Model parameters: {param_count:,}")
+  print("[PneumoScan Evaluate] Benchmarking CPU inference latency (50 iterations, batch size 1)...")
+  model_cpu = create_model(model_name, pretrained=False, num_classes=num_classes)
+  if has_custom_weights:
+    model_cpu.load_state_dict(torch.load(weights_path, map_location="cpu"))
+  model_cpu.eval()
+  dummy = torch.randn(1, 3, cfg["dataset"]["img_size"], cfg["dataset"]["img_size"])
+  with torch.no_grad():
+    for _ in range(10):
+      _ = model_cpu(dummy)
+    t0 = time.perf_counter()
+    n_latency_runs = 50
+    for _ in range(n_latency_runs):
+      _ = model_cpu(dummy)
+    cpu_latency_ms = ((time.perf_counter() - t0) / n_latency_runs) * 1000.0
+  print(f"[PneumoScan Evaluate] Measured CPU latency: {cpu_latency_ms:.2f} ms/image")
+
+  # 4. Assemble primary JSON outputs from ONE saved probability array
+  print(f"[PneumoScan Evaluate] Running 1,000 patient-level bootstrap resamples at cutoff {t_high:.4f} (seed={seed})...")
+  out_data = _build_eval_payload(
+      test_df,
+      all_labels,
+      all_probs,
+      t_low,
+      t_high,
+      band_empty,
+      seed,
+      model_name,
+      param_count,
+      cpu_latency_ms,
+      config_path,
+      mask_mode,
+      mask_ring,
+      checkpoint_status,
+      weights_path,
+      has_custom_weights,
+      cohort_name="all",
+  )
+
+  cm_op = out_data["confusion_matrix"]
+  tn, fp, fn, tp = cm_op["true_negatives"], cm_op["false_positives"], cm_op["false_negatives"], cm_op["true_positives"]
+  triage_info = out_data["triage_distribution"]
+  is_single_cutoff = out_data["band_empty"]
+  eval_threshold = t_high
+  pneumonia_count = triage_info["pneumonia_count"]
+  normal_count = triage_info["normal_count"]
+
+  # 5. Optional per-cohort slice evaluation from the SAME single probability array (zero extra test passes)
+  cohort_thresholds = t_data.get("cohorts", {}) if isinstance(t_data, dict) else {}
+  cohort_outputs_cfg = cfg.get("evaluation", {}).get("cohort_outputs", {})
+  if cohort_thresholds and "cohort" in test_df.columns and cohort_outputs_cfg:
+    for c_name, c_out_path in cohort_outputs_cfg.items():
+      c_mask = (test_df["cohort"].astype(str).str.lower() == c_name.lower()).values
+      if c_mask.sum() == 0:
+        continue
+      c_thresh = cohort_thresholds.get(c_name, {})
+      c_t_low = float(c_thresh.get("t_low", t_low))
+      c_t_high = float(c_thresh.get("t_high", t_high))
+      c_band_empty = bool(c_thresh.get("band_empty", c_t_low >= c_t_high))
+      print(f"[PneumoScan Evaluate] Computing cohort '{c_name}' test slice ({int(c_mask.sum())} imgs) at cutoff {c_t_high:.4f} from same saved array...")
+      c_payload = _build_eval_payload(
+          test_df.loc[c_mask],
+          all_labels[c_mask],
+          all_probs[c_mask],
+          c_t_low,
+          c_t_high,
+          c_band_empty,
+          seed,
+          model_name,
+          param_count,
+          cpu_latency_ms,
+          config_path,
+          mask_mode,
+          mask_ring,
+          checkpoint_status,
+          weights_path,
+          has_custom_weights,
+          cohort_name=c_name,
+      )
+      os.makedirs(os.path.dirname(c_out_path) or "results", exist_ok=True)
+      with open(c_out_path, "w") as f_c:
+        json.dump(c_payload, f_c, indent=2)
+      print(f"[PneumoScan Evaluate] Cohort '{c_name}' results saved to: {c_out_path}")
 
   # Write results/confusion_matrix.json (or audit CM)
   os.makedirs(os.path.dirname(cm_json_path), exist_ok=True)
@@ -520,6 +615,7 @@ if __name__ == "__main__":
   parser.add_argument("--mask_ring", type=float, default=0.10)
   parser.add_argument("--predictions_path", type=str, default=None)
   parser.add_argument("--clahe", type=str, default=None, choices=["yes", "no"], help="Override CLAHE preprocessing: yes or no")
+  parser.add_argument("--device", type=str, default="cpu", choices=["auto", "cuda", "cpu"], help="Inference device (default: cpu)")
   args = parser.parse_args()
   run_evaluation(
       config_path=args.config,
@@ -530,4 +626,5 @@ if __name__ == "__main__":
       thresholds_path=args.thresholds_path,
       predictions_path=args.predictions_path,
       clahe=args.clahe,
+      device_arg=args.device,
   )

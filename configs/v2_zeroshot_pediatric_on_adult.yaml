@@ -1,0 +1,30 @@
+seed: 42
+
+dataset:
+  manifest_path: "data/rsna_adult_splits.csv"
+  data_root: "."
+  img_size: 224
+  crop_margin: 0.05
+  clahe_clip: 2.0
+
+model:
+  name: "densenet121"
+  pretrained: false
+  num_classes: 2
+  ckpt_dir: "models"
+  weights_path: "models/best_densenet.pth"
+
+training:
+  device: "auto"
+  batch_size: 32
+
+threshold_tuning:
+  target_recall: 0.95
+  target_specificity: 0.90
+  output_path: "results/thresholds.json"
+
+evaluation:
+  output_path: "results/v2/zeroshot_pediatric_on_adult_test.json"
+  test_metrics_path: "results/v2/zeroshot_pediatric_on_adult_test.json"
+  confusion_matrix_path: "results/v2/zeroshot_pediatric_on_adult_confusion_matrix.json"
+  predictions_path: "results/v2/zeroshot_pediatric_on_adult_predictions.csv"

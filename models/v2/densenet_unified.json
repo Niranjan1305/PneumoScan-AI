@@ -1,0 +1,61 @@
+{
+  "epoch": 5,
+  "stage": "stage_2_fine_tune",
+  "val_metrics": {
+    "loss": 0.0298,
+    "accuracy": 0.8595,
+    "auc": 0.923,
+    "recall": 0.6501,
+    "specificity": 0.9535
+  },
+  "mask_mode": "none",
+  "mask_ring": 0.1,
+  "seed": 42,
+  "date": "2026-12-07T22:24:05.783396",
+  "git_commit": "1a04ea58f71e159b22931972b5c74b9ee709e58a",
+  "config": {
+    "seed": 42,
+    "dataset": {
+      "manifest_path": "data/unified_splits.csv",
+      "data_root": ".",
+      "img_size": 224,
+      "crop_margin": 0.05,
+      "clahe_clip": 2.0
+    },
+    "model": {
+      "name": "densenet121",
+      "pretrained": true,
+      "num_classes": 2,
+      "ckpt_dir": "models/v2",
+      "weights_path": "models/v2/densenet_unified.pth"
+    },
+    "training": {
+      "device": "auto",
+      "batch_size": 32,
+      "num_workers": 4,
+      "head_epochs": 2,
+      "fine_tune_epochs": 8,
+      "head_lr": 0.001,
+      "fine_tune_lr": 0.0001,
+      "weight_decay": 0.01,
+      "focal_loss_gamma": 2.0,
+      "focal_loss_alpha": 0.35,
+      "patience": 5
+    },
+    "threshold_tuning": {
+      "target_recall": 0.95,
+      "target_specificity": 0.9,
+      "output_path": "results/v2/unified_thresholds.json"
+    },
+    "evaluation": {
+      "output_path": "results/v2/unified_test_metrics.json",
+      "test_metrics_path": "results/v2/unified_test_metrics.json",
+      "confusion_matrix_path": "results/v2/unified_confusion_matrix.json",
+      "predictions_path": "results/v2/unified_test_predictions.csv",
+      "cohort_outputs": {
+        "pediatric": "results/v2/unified_pediatric_test.json",
+        "adult": "results/v2/unified_adult_test.json"
+      }
+    }
+  }
+}

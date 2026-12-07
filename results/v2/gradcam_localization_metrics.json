@@ -1,0 +1,38 @@
+{
+  "timestamp": "2026-12-07T22:48:37.293074",
+  "dataset_manifest": "data/rsna_adult_splits.csv",
+  "evaluation_split": "test",
+  "positive_bbox_cases_evaluated": 844,
+  "total_ground_truth_boxes": 1335,
+  "coordinate_mapping": "224x224 Grad-CAM++ bilinearly unresized to 5%-cropped window inside original DICOM resolution",
+  "v1_pediatric_zeroshot": {
+    "weights_path": "models/best_densenet.pth",
+    "evaluated_positive_cases": 844,
+    "pointing_game_accuracy_strict_pct": 21.09,
+    "pointing_game_strict_hits": 178,
+    "pointing_game_accuracy_15px_pct": 24.05,
+    "pointing_game_15px_hits": 203,
+    "mean_iou_at_0_50": 0.0842,
+    "median_iou_at_0_50": 0.0372,
+    "mean_iou_at_0_65": 0.0534,
+    "median_iou_at_0_65": 0.0067
+  },
+  "v2_unified_dual_cohort": {
+    "weights_path": "models/v2/densenet_unified.pth",
+    "evaluated_positive_cases": 844,
+    "pointing_game_accuracy_strict_pct": 40.05,
+    "pointing_game_strict_hits": 338,
+    "pointing_game_accuracy_15px_pct": 44.19,
+    "pointing_game_15px_hits": 373,
+    "mean_iou_at_0_50": 0.1008,
+    "median_iou_at_0_50": 0.0603,
+    "mean_iou_at_0_65": 0.0667,
+    "median_iou_at_0_65": 0.026
+  },
+  "localization_deltas": {
+    "pointing_game_strict_gain_pct": 18.96,
+    "pointing_game_15px_gain_pct": 20.14,
+    "mean_iou_0_50_gain": 0.0166,
+    "mean_iou_0_65_gain": 0.0133
+  }
+}

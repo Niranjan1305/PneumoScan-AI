@@ -328,6 +328,12 @@ def main():
       choices=["yes", "no"],
       help="Apply CLAHE contrast enhancement: yes, no (default: yes)",
   )
+  parser.add_argument(
+      "--num_workers",
+      type=int,
+      default=None,
+      help="DataLoader worker processes (default: from config or 0)",
+  )
   args = parser.parse_args()
 
   with open(args.config, "r") as f:
@@ -417,11 +423,20 @@ def main():
   batch_size = (
       cfg["training"]["batch_size"] if not args.smoke_test else min(16, len(train_df))
   )
+  num_workers = (
+      args.num_workers
+      if args.num_workers is not None
+      else int(cfg["training"].get("num_workers", 0))
+  )
+  dl_kwargs = {"num_workers": num_workers}
+  if num_workers > 0:
+    dl_kwargs["persistent_workers"] = True
+    dl_kwargs["pin_memory"] = (device.type == "cuda")
   train_loader = DataLoader(
-      train_ds, batch_size=batch_size, shuffle=True, num_workers=0
+      train_ds, batch_size=batch_size, shuffle=True, **dl_kwargs
   )
   val_loader = DataLoader(
-      val_ds, batch_size=batch_size, shuffle=False, num_workers=0
+      val_ds, batch_size=batch_size, shuffle=False, **dl_kwargs
   )
 
   # Build Model Architecture
@@ -529,6 +544,7 @@ def main():
       epochs_without_improvement = 0
 
       # Save state dict
+      os.makedirs(os.path.dirname(best_ckpt_path) or ckpt_dir, exist_ok=True)
       torch.save(model.state_dict(), best_ckpt_path)
 
       # Save metadata

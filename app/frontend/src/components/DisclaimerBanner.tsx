@@ -24,7 +24,7 @@ export const DisclaimerBanner: React.FC = () => {
         </AlertTitle>
         <Typography variant="body2" sx={{ lineHeight: 1.5 }}>
           <strong>Model output, requires radiologist review.</strong> PneumoScan AI is calibrated
-          as an investigational screening prioritization tool trained on pediatric chest radiographs.
+          as an investigational screening prioritization tool trained on pediatric and adult chest radiographs.
           It does not provide definitive medical diagnoses, exclude pathology, or substitute for formal
           examination by a board-certified radiologist.
         </Typography>

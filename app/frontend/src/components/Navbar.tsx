@@ -66,7 +66,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               PneumoScan <span style={{ color: theme.palette.primary.main }}>AI</span>
             </Typography>
             <Typography variant="caption" sx={{ color: theme.palette.text.secondary }}>
-              Pediatric Diagnostic Decision Support
+              Dual-Cohort Chest Radiograph Decision Support
             </Typography>
           </Box>
         </Box>

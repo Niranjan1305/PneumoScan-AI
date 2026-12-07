@@ -78,6 +78,11 @@ export const PerformancePage: React.FC = () => {
   const subtype = metricsData.subtype_breakdown;
   const shortcutAudit = metricsData.shortcut_audit?.models ? Object.values(metricsData.shortcut_audit.models) : [];
   const ablations = Array.isArray(metricsData.ablation_summary?.variants) ? metricsData.ablation_summary.variants : [];
+  const v2DomainShift = metricsData.v2_domain_shift;
+  const v2Comparisons = Array.isArray(v2DomainShift?.comparisons) ? v2DomainShift.comparisons : [];
+  const v2Deltas = v2DomainShift?.measured_deltas;
+  const v2Gradcam = metricsData.v2_gradcam_localization;
+  const v2Thresholds = metricsData.v2_unified_thresholds;
 
   const auc = tm.metrics?.roc_auc;
   const aucCI = tm.bootstrap_95_ci?.auc;
@@ -386,7 +391,7 @@ export const PerformancePage: React.FC = () => {
 
       {/* Row 5: EfficientNet-B0 Ablation Study */}
       {ablations.length > 0 && (
-        <Card sx={{ p: 3 }}>
+        <Card sx={{ p: 3, mb: 4 }}>
           <Typography variant="h6" sx={{ fontWeight: 700, mb: 1 }}>
             EfficientNet-B0 Single-Factor Ablation Study
           </Typography>
@@ -425,6 +430,239 @@ export const PerformancePage: React.FC = () => {
             </Table>
           </TableContainer>
         </Card>
+      )}
+
+      {/* Row 6: Cross-Age Generalization & V2 Benchmarks */}
+      {(v2Comparisons.length > 0 || v2Gradcam || v2Thresholds) && (
+        <Box sx={{ mt: 4 }}>
+          <Typography variant="h5" sx={{ fontWeight: 800, mb: 0.5 }}>
+            Cross-Age Generalization &amp; V2 Benchmarks
+          </Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
+            Loaded strictly from <code>results/v2/*.json</code> via <code>GET /metrics</code>. Model output, requires radiologist review.
+          </Typography>
+
+          {/* Cross-Age Domain Shift vs Unified Dual-Cohort Table */}
+          {v2Comparisons.length > 0 && (
+            <Card sx={{ p: 3, mb: 4, border: '1px solid', borderColor: 'divider' }}>
+              <Stack
+                direction={{ xs: 'column', md: 'row' }}
+                justifyContent="space-between"
+                alignItems={{ xs: 'flex-start', md: 'center' }}
+                spacing={1.5}
+                sx={{ mb: 2 }}
+              >
+                <Box>
+                  <Typography variant="h6" sx={{ fontWeight: 700 }}>
+                    V1 Zero-Shot Adult Domain Shift vs. V2 Unified Dual-Cohort DenseNet-121
+                  </Typography>
+                  <Typography variant="body2" color="text.secondary">
+                    Comparing V1 Pediatric-Only vs. V2 Unified DenseNet-121 across Kermany Pediatric &amp; RSNA Adult (&ge;18y) test cohorts.
+                  </Typography>
+                </Box>
+                {v2Deltas && (
+                  <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                    <Chip
+                      size="small"
+                      color="success"
+                      label={`Adult AUC Gain: +${fmtNum(v2Deltas.adult_test_auc_gain, 4)}`}
+                      sx={{ fontWeight: 700 }}
+                    />
+                    <Chip
+                      size="small"
+                      color="primary"
+                      label={`Adult Spec Gain: +${fmtPct(v2Deltas.adult_test_specificity_gain_at_t_high, 2)}`}
+                      sx={{ fontWeight: 700 }}
+                    />
+                  </Stack>
+                )}
+              </Stack>
+
+              <TableContainer component={Paper} elevation={0} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2 }}>
+                <Table size="small">
+                  <TableHead sx={{ backgroundColor: (t) => (t.palette.mode === 'light' ? '#F1F5F9' : '#1E293B') }}>
+                    <TableRow>
+                      <TableCell sx={{ fontWeight: 700 }}>Model</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>Test Cohort</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>Evaluation Mode</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>N (Patients)</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>Cutoff / Band</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>ROC-AUC [95% CI]</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>Recall [95% CI]</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>Specificity [95% CI]</TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {v2Comparisons.map((row: any, idx: number) => (
+                      <TableRow key={`${row.model}-${row.test_cohort}-${idx}`} hover>
+                        <TableCell sx={{ fontWeight: 600 }}>{row.model}</TableCell>
+                        <TableCell>{row.test_cohort}</TableCell>
+                        <TableCell>{row.evaluation_mode}</TableCell>
+                        <TableCell>
+                          {row.samples_count} ({row.unique_patients_count})
+                        </TableCell>
+                        <TableCell sx={{ fontVariantNumeric: 'tabular-nums' }}>
+                          {row.band_empty
+                            ? fmtNum(row.operating_cutoff, 4)
+                            : `${fmtNum(row.t_low, 4)}–${fmtNum(row.t_high, 4)}`}
+                        </TableCell>
+                        <TableCell sx={{ fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>
+                          {fmtNum(row.roc_auc, 4)} <small>{fmtCiPair(row.roc_auc_95_ci)}</small>
+                        </TableCell>
+                        <TableCell sx={{ fontVariantNumeric: 'tabular-nums' }}>
+                          {fmtPct(row.sensitivity_recall, 2)} <small>{fmtCiPair(row.recall_95_ci)}</small>
+                        </TableCell>
+                        <TableCell sx={{ fontVariantNumeric: 'tabular-nums' }}>
+                          {fmtPct(row.specificity, 2)} <small>{fmtCiPair(row.specificity_95_ci)}</small>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+            </Card>
+          )}
+
+          {/* Quantitative Grad-CAM++ Localization + Cohort Threshold Cards */}
+          <Grid container spacing={3}>
+            {v2Gradcam && (
+              <Grid item xs={12} md={7}>
+                <Card sx={{ p: 3, height: '100%', border: '1px solid', borderColor: 'divider' }}>
+                  <Typography variant="h6" sx={{ fontWeight: 700, mb: 0.5 }}>
+                    Quantitative Grad-CAM++ Localization Benchmark
+                  </Typography>
+                  <Typography variant="body2" color="text.secondary" sx={{ mb: 2.5 }}>
+                    Evaluated across {v2Gradcam.positive_bbox_cases_evaluated ?? 'N/A'} positive adult test radiographs (
+                    {v2Gradcam.total_ground_truth_boxes ?? 'N/A'} radiologist bounding boxes) in{' '}
+                    <code>results/v2/gradcam_localization_metrics.json</code>.
+                  </Typography>
+
+                  <Grid container spacing={2}>
+                    <Grid item xs={12} sm={4}>
+                      <Paper variant="outlined" sx={{ p: 2, borderRadius: 2, height: '100%' }}>
+                        <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700, textTransform: 'uppercase' }}>
+                          Pointing Game (Strict)
+                        </Typography>
+                        <Typography variant="h5" sx={{ fontWeight: 800, color: 'primary.main', my: 0.5 }}>
+                          {fmtNum(v2Gradcam.v2_unified_dual_cohort?.pointing_game_accuracy_strict_pct, 2)}%
+                        </Typography>
+                        <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                          V1 Zero-Shot: {fmtNum(v2Gradcam.v1_pediatric_zeroshot?.pointing_game_accuracy_strict_pct, 2)}%
+                        </Typography>
+                        <Typography variant="caption" sx={{ color: 'success.main', fontWeight: 700 }}>
+                          +{fmtNum(v2Gradcam.localization_deltas?.pointing_game_strict_gain_pct, 2)}% gain
+                        </Typography>
+                      </Paper>
+                    </Grid>
+
+                    <Grid item xs={12} sm={4}>
+                      <Paper variant="outlined" sx={{ p: 2, borderRadius: 2, height: '100%' }}>
+                        <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700, textTransform: 'uppercase' }}>
+                          Pointing Game (15px Tol.)
+                        </Typography>
+                        <Typography variant="h5" sx={{ fontWeight: 800, color: 'primary.main', my: 0.5 }}>
+                          {fmtNum(v2Gradcam.v2_unified_dual_cohort?.pointing_game_accuracy_15px_pct, 2)}%
+                        </Typography>
+                        <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                          V1 Zero-Shot: {fmtNum(v2Gradcam.v1_pediatric_zeroshot?.pointing_game_accuracy_15px_pct, 2)}%
+                        </Typography>
+                        <Typography variant="caption" sx={{ color: 'success.main', fontWeight: 700 }}>
+                          +{fmtNum(v2Gradcam.localization_deltas?.pointing_game_15px_gain_pct, 2)}% gain
+                        </Typography>
+                      </Paper>
+                    </Grid>
+
+                    <Grid item xs={12} sm={4}>
+                      <Paper variant="outlined" sx={{ p: 2, borderRadius: 2, height: '100%' }}>
+                        <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700, textTransform: 'uppercase' }}>
+                          Mean Heatmap IoU (50% Peak)
+                        </Typography>
+                        <Typography variant="h5" sx={{ fontWeight: 800, color: 'primary.main', my: 0.5 }}>
+                          {fmtNum(v2Gradcam.v2_unified_dual_cohort?.mean_iou_at_0_50, 4)}
+                        </Typography>
+                        <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                          V1 Zero-Shot: {fmtNum(v2Gradcam.v1_pediatric_zeroshot?.mean_iou_at_0_50, 4)}
+                        </Typography>
+                        <Typography variant="caption" sx={{ color: 'success.main', fontWeight: 700 }}>
+                          +{fmtNum(v2Gradcam.localization_deltas?.mean_iou_0_50_gain, 4)} gain
+                        </Typography>
+                      </Paper>
+                    </Grid>
+                  </Grid>
+                </Card>
+              </Grid>
+            )}
+
+            {v2Thresholds && (
+              <Grid item xs={12} md={5}>
+                <Card sx={{ p: 3, height: '100%', border: '1px solid', borderColor: 'divider' }}>
+                  <Typography variant="h6" sx={{ fontWeight: 700, mb: 0.5 }}>
+                    Cohort-Calibrated Operating Thresholds
+                  </Typography>
+                  <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+                    Loaded from <code>results/v2/unified_thresholds.json</code> ({v2Thresholds.val_samples_count} validation scans).
+                  </Typography>
+
+                  <Stack spacing={1.5}>
+                    <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2 }}>
+                      <Stack direction="row" justifyContent="space-between" alignItems="center">
+                        <Box>
+                          <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                            Adult Cohort (&ge;18y)
+                          </Typography>
+                          <Typography variant="caption" color="text.secondary">
+                            Val AUC: {fmtNum(v2Thresholds.cohorts?.adult?.val_roc_auc, 4)} &bull; Band active
+                          </Typography>
+                        </Box>
+                        <Chip
+                          size="small"
+                          label={`T_low ${fmtNum(v2Thresholds.cohorts?.adult?.t_low, 4)} / T_high ${fmtNum(v2Thresholds.cohorts?.adult?.t_high, 4)}`}
+                          sx={{ fontWeight: 600 }}
+                        />
+                      </Stack>
+                    </Paper>
+
+                    <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2 }}>
+                      <Stack direction="row" justifyContent="space-between" alignItems="center">
+                        <Box>
+                          <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                            Pediatric Cohort (&lt;18y)
+                          </Typography>
+                          <Typography variant="caption" color="text.secondary">
+                            Val AUC: {fmtNum(v2Thresholds.cohorts?.pediatric?.val_roc_auc, 4)} &bull; Single cutoff
+                          </Typography>
+                        </Box>
+                        <Chip
+                          size="small"
+                          label={`Cutoff ${fmtNum(v2Thresholds.cohorts?.pediatric?.t_high, 4)}`}
+                          sx={{ fontWeight: 600 }}
+                        />
+                      </Stack>
+                    </Paper>
+
+                    <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2 }}>
+                      <Stack direction="row" justifyContent="space-between" alignItems="center">
+                        <Box>
+                          <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                            Unified Overall Default
+                          </Typography>
+                          <Typography variant="caption" color="text.secondary">
+                            Val AUC: {fmtNum(v2Thresholds.val_roc_auc, 4)} &bull; Unknown-age default
+                          </Typography>
+                        </Box>
+                        <Chip
+                          size="small"
+                          label={`T_low ${fmtNum(v2Thresholds.t_low, 4)} / T_high ${fmtNum(v2Thresholds.t_high, 4)}`}
+                          sx={{ fontWeight: 600 }}
+                        />
+                      </Stack>
+                    </Paper>
+                  </Stack>
+                </Card>
+              </Grid>
+            )}
+          </Grid>
+        </Box>
       )}
     </Box>
   );

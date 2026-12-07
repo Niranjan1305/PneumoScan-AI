@@ -121,7 +121,24 @@ To evaluate whether non-biological spatial markers or peripheral image regions c
 
 ---
 
-## 9. Ethical Considerations & Operational Guardrails
+## 9. PneumoScan AI v2.0 (Adult RSNA Cohort, Quantitative Grad-CAM++ Localization & Clinical Capabilities)
+*Measured from `results/v2/rsna_dataset_summary.json`, `results/v2/unified_thresholds.json`, `results/v2/domain_shift_summary.json`, and `results/v2/gradcam_localization_metrics.json`:*
+
+- **Dual-Cohort Adult Expansion:** Incorporates `25,408` adult (`>= 18y`) RSNA chest radiographs (`17,785` train / `3,811` val / `3,812` test; `0` pediatric overlap) alongside the Kermany pediatric dataset (`data/unified_splits.csv`), retaining cohort-calibrated thresholds (`Adult >=18y`: `T_low=0.2226`, `T_high=0.4338`; `Pediatric <18y`: single cutoff `0.4705`; `Unified Overall`: `T_low=0.2579`, `T_high=0.4306`).
+- **Cross-Age Domain Shift Benchmark:**
+  - *V1 Pediatric-Only Zero-Shot on Adult Test (3,812 images):* ROC-AUC **0.7861** `[0.7704, 0.8023]`, Recall **0.9645** `[0.9524, 0.9766]`, Specificity **0.3113** `[0.2938, 0.3287]`.
+  - *V2 Unified DenseNet-121 on Adult Test (3,812 images):* ROC-AUC **0.8560** `[0.8432, 0.8693]` (**+0.0699**), Specificity **0.8925** `[0.8817, 0.9035]` (**+58.12%**), Recall at $T_{\text{high}}$ **0.5841** `[0.5528, 0.6170]`, Indeterminate Band **36.02%**.
+  - *V2 Unified DenseNet-121 on Pediatric Test (961 images):* ROC-AUC **0.9941** `[0.9900, 0.9977]` (`-0.0026`), Recall **0.9839**, Specificity **0.9442**.
+  - *V2 Unified DenseNet-121 Combined Test (4,773 images / 4,275 patients):* ROC-AUC **0.9235** `[0.9145, 0.9317]`, Recall **0.7761**, Specificity **0.8929**.
+- **Quantitative Grad-CAM++ Localization (844 Positive Adult Test Cases, 1,335 GT Boxes):**
+  - *Pointing Game Strict Accuracy:* `21.09%` (`178/844`) -> **`40.05%`** (`338/844`, **+18.96%**).
+  - *Pointing Game 15px Tolerance:* `24.05%` (`203/844`) -> **`44.19%`** (`373/844`, **+20.14%**).
+  - *Mean Heatmap IoU:* `0.0842` -> **`0.1008`** at `0.50` threshold (`+0.0166`); `0.0534` -> **`0.0667`** at `0.65` threshold (`+0.0133`).
+- **Clinical Inference Capabilities:** Supports `.dcm` ingestion (`apply_voi_lut` + `MONOCHROME1` inversion, PHI stripping), `PatientAge`-routed cohort thresholds, 5-pass TTA epistemic uncertainty (`mean ± std`, 95% interval, confidence tier), 6-zone lung activation quantification, structured preliminary notes, and priority-sorted batch triage (`POST /predict-batch`).
+
+---
+
+## 10. Ethical Considerations & Operational Guardrails
 1. **Model output, requires radiologist review:** PneumoScan AI is an auxiliary screening aid. It is not approved as an independent diagnostic medical device.
 2. **Pediatric Generalizability:** The dataset originates from a single pediatric referral center in southern China. Pre-clinical validation across international and community healthcare systems is mandatory before widespread deployment.
 3. **Grad-CAM++ Interpretability:** Saliency maps visualize convolutional gradient magnitudes. They indicate model attention, not tissue histology or bacterial etiologies.

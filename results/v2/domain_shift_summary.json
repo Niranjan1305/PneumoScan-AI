@@ -1,0 +1,289 @@
+{
+  "timestamp": "2026-12-07T22:41:30.613990",
+  "title": "PneumoScan AI V2: Cross-Age Domain Shift & Unified Dual-Cohort Comparison",
+  "comparisons": [
+    {
+      "model": "V1 DenseNet-121 (Pediatric-Only)",
+      "test_cohort": "Pediatric Test (Kermany)",
+      "evaluation_mode": "In-Domain",
+      "samples_count": 961,
+      "unique_patients_count": 463,
+      "pneumonia_cases": 746,
+      "normal_cases": 215,
+      "t_low": 0.5672,
+      "t_high": 0.5672,
+      "operating_cutoff": 0.5672,
+      "band_empty": true,
+      "inconclusive_percentage": 0.0,
+      "roc_auc": 0.9967,
+      "roc_auc_95_ci": [
+        0.9941,
+        0.9989
+      ],
+      "sensitivity_recall": 0.9799,
+      "recall_95_ci": [
+        0.9689,
+        0.9898
+      ],
+      "specificity": 0.9674,
+      "specificity_95_ci": [
+        0.9428,
+        0.99
+      ],
+      "precision": 0.9905,
+      "f1_score": 0.9852,
+      "f1_95_ci": [
+        0.9782,
+        0.9911
+      ],
+      "confusion_matrix": {
+        "true_negatives": 208,
+        "false_positives": 7,
+        "false_negatives": 15,
+        "true_positives": 731
+      },
+      "triage_distribution": {
+        "mode": "single_cutoff",
+        "band_empty": true,
+        "cutoff": 0.5672,
+        "t_low": 0.5672,
+        "t_high": 0.5672,
+        "pneumonia_count": 738,
+        "pneumonia_percentage": 76.8,
+        "normal_count": 223,
+        "normal_percentage": 23.2,
+        "inconclusive_count": 0,
+        "inconclusive_percentage": 0.0,
+        "uncertain_referral_percentage": 0.0
+      },
+      "source_file": "results/test_metrics.json"
+    },
+    {
+      "model": "V1 DenseNet-121 (Pediatric-Only)",
+      "test_cohort": "Adult Test (RSNA >=18y)",
+      "evaluation_mode": "Zero-Shot Cross-Age Domain Shift",
+      "samples_count": 3812,
+      "unique_patients_count": 3812,
+      "pneumonia_cases": 844,
+      "normal_cases": 2968,
+      "t_low": 0.5672,
+      "t_high": 0.5672,
+      "operating_cutoff": 0.5672,
+      "band_empty": true,
+      "inconclusive_percentage": 0.0,
+      "roc_auc": 0.7861,
+      "roc_auc_95_ci": [
+        0.7704,
+        0.8023
+      ],
+      "sensitivity_recall": 0.9645,
+      "recall_95_ci": [
+        0.9524,
+        0.9766
+      ],
+      "specificity": 0.3113,
+      "specificity_95_ci": [
+        0.2938,
+        0.3287
+      ],
+      "precision": 0.2848,
+      "f1_score": 0.4398,
+      "f1_95_ci": [
+        0.4201,
+        0.4606
+      ],
+      "confusion_matrix": {
+        "true_negatives": 924,
+        "false_positives": 2044,
+        "false_negatives": 30,
+        "true_positives": 814
+      },
+      "triage_distribution": {
+        "mode": "single_cutoff",
+        "band_empty": true,
+        "cutoff": 0.5672,
+        "t_low": 0.5672,
+        "t_high": 0.5672,
+        "pneumonia_count": 2858,
+        "pneumonia_percentage": 74.97,
+        "normal_count": 954,
+        "normal_percentage": 25.03,
+        "inconclusive_count": 0,
+        "inconclusive_percentage": 0.0,
+        "uncertain_referral_percentage": 0.0
+      },
+      "source_file": "results/v2/zeroshot_pediatric_on_adult_test.json"
+    },
+    {
+      "model": "V2 Unified DenseNet-121 (Pediatric + Adult)",
+      "test_cohort": "Pediatric Test (Kermany)",
+      "evaluation_mode": "Unified Dual-Cohort (Cohort Cutoff)",
+      "samples_count": 961,
+      "unique_patients_count": 463,
+      "pneumonia_cases": 746,
+      "normal_cases": 215,
+      "t_low": 0.4705,
+      "t_high": 0.4705,
+      "operating_cutoff": 0.4705,
+      "band_empty": true,
+      "inconclusive_percentage": 0.0,
+      "roc_auc": 0.9941,
+      "roc_auc_95_ci": [
+        0.99,
+        0.9977
+      ],
+      "sensitivity_recall": 0.9839,
+      "recall_95_ci": [
+        0.9741,
+        0.9921
+      ],
+      "specificity": 0.9442,
+      "specificity_95_ci": [
+        0.9112,
+        0.973
+      ],
+      "precision": 0.9839,
+      "f1_score": 0.9839,
+      "f1_95_ci": [
+        0.9763,
+        0.9903
+      ],
+      "confusion_matrix": {
+        "true_negatives": 203,
+        "false_positives": 12,
+        "false_negatives": 12,
+        "true_positives": 734
+      },
+      "triage_distribution": {
+        "mode": "single_cutoff",
+        "band_empty": true,
+        "cutoff": 0.4705,
+        "t_low": 0.4705,
+        "t_high": 0.4705,
+        "pneumonia_count": 746,
+        "pneumonia_percentage": 77.63,
+        "normal_count": 215,
+        "normal_percentage": 22.37,
+        "inconclusive_count": 0,
+        "inconclusive_percentage": 0.0,
+        "uncertain_referral_percentage": 0.0
+      },
+      "source_file": "results/v2/unified_pediatric_test.json"
+    },
+    {
+      "model": "V2 Unified DenseNet-121 (Pediatric + Adult)",
+      "test_cohort": "Adult Test (RSNA >=18y)",
+      "evaluation_mode": "Unified Dual-Cohort (Cohort Cutoff)",
+      "samples_count": 3812,
+      "unique_patients_count": 3812,
+      "pneumonia_cases": 844,
+      "normal_cases": 2968,
+      "t_low": 0.2226,
+      "t_high": 0.4338,
+      "operating_cutoff": 0.4338,
+      "band_empty": false,
+      "inconclusive_percentage": 36.02,
+      "roc_auc": 0.856,
+      "roc_auc_95_ci": [
+        0.8432,
+        0.8693
+      ],
+      "sensitivity_recall": 0.5841,
+      "recall_95_ci": [
+        0.5528,
+        0.617
+      ],
+      "specificity": 0.8925,
+      "specificity_95_ci": [
+        0.8817,
+        0.9035
+      ],
+      "precision": 0.6071,
+      "f1_score": 0.5954,
+      "f1_95_ci": [
+        0.5685,
+        0.6238
+      ],
+      "confusion_matrix": {
+        "true_negatives": 2649,
+        "false_positives": 319,
+        "false_negatives": 351,
+        "true_positives": 493
+      },
+      "triage_distribution": {
+        "mode": "dual_threshold_band",
+        "band_empty": false,
+        "t_low": 0.2226,
+        "t_high": 0.4338,
+        "pneumonia_count": 812,
+        "pneumonia_percentage": 21.3,
+        "normal_count": 1627,
+        "normal_percentage": 42.68,
+        "inconclusive_count": 1373,
+        "inconclusive_percentage": 36.02,
+        "uncertain_referral_percentage": 36.02
+      },
+      "source_file": "results/v2/unified_adult_test.json"
+    },
+    {
+      "model": "V2 Unified DenseNet-121 (Pediatric + Adult)",
+      "test_cohort": "Combined Test (Pediatric + Adult)",
+      "evaluation_mode": "Unified Dual-Cohort (Overall Cutoff)",
+      "samples_count": 4773,
+      "unique_patients_count": 4275,
+      "pneumonia_cases": 1590,
+      "normal_cases": 3183,
+      "t_low": 0.2579,
+      "t_high": 0.4306,
+      "operating_cutoff": 0.4306,
+      "band_empty": false,
+      "inconclusive_percentage": 23.17,
+      "roc_auc": 0.9235,
+      "roc_auc_95_ci": [
+        0.9145,
+        0.9317
+      ],
+      "sensitivity_recall": 0.7761,
+      "recall_95_ci": [
+        0.749,
+        0.8005
+      ],
+      "specificity": 0.8929,
+      "specificity_95_ci": [
+        0.8825,
+        0.9037
+      ],
+      "precision": 0.7835,
+      "f1_score": 0.7798,
+      "f1_95_ci": [
+        0.7577,
+        0.8001
+      ],
+      "confusion_matrix": {
+        "true_negatives": 2842,
+        "false_positives": 341,
+        "false_negatives": 356,
+        "true_positives": 1234
+      },
+      "triage_distribution": {
+        "mode": "dual_threshold_band",
+        "band_empty": false,
+        "t_low": 0.2579,
+        "t_high": 0.4306,
+        "pneumonia_count": 1575,
+        "pneumonia_percentage": 33.0,
+        "normal_count": 2092,
+        "normal_percentage": 43.83,
+        "inconclusive_count": 1106,
+        "inconclusive_percentage": 23.17,
+        "uncertain_referral_percentage": 23.17
+      },
+      "source_file": "results/v2/unified_test_metrics.json"
+    }
+  ],
+  "measured_deltas": {
+    "adult_test_auc_gain": 0.0699,
+    "adult_test_specificity_gain_at_t_high": 0.5812,
+    "pediatric_test_auc_delta": -0.0026
+  }
+}

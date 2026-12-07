@@ -1,0 +1,49 @@
+{
+  "timestamp": "2026-12-07T22:39:22.517600",
+  "model_name": "densenet121",
+  "weights_path": "models/v2/densenet_unified.pth",
+  "mask_mode": "none",
+  "mask_ring": 0.1,
+  "val_samples_count": 4669,
+  "val_roc_auc": 0.923,
+  "target_recall": 0.95,
+  "target_specificity": 0.9,
+  "t_low": 0.2579,
+  "t_high": 0.4306,
+  "band_empty": false,
+  "val_recall_at_t_low": 0.9495,
+  "val_specificity_at_t_low": 0.6292,
+  "val_recall_at_t_high": 0.758,
+  "val_specificity_at_t_high": 0.9013,
+  "val_uncertain_referral_percentage": 24.72,
+  "cohorts": {
+    "adult": {
+      "val_samples_count": 3811,
+      "val_roc_auc": 0.8667,
+      "target_recall": 0.95,
+      "target_specificity": 0.9,
+      "t_low": 0.2226,
+      "t_high": 0.4338,
+      "band_empty": false,
+      "val_recall_at_t_low": 0.9491,
+      "val_specificity_at_t_low": 0.5329,
+      "val_recall_at_t_high": 0.5912,
+      "val_specificity_at_t_high": 0.9016,
+      "val_uncertain_referral_percentage": 36.63
+    },
+    "pediatric": {
+      "val_samples_count": 858,
+      "val_roc_auc": 0.9955,
+      "target_recall": 0.95,
+      "target_specificity": 0.9,
+      "t_low": 0.4705,
+      "t_high": 0.4705,
+      "band_empty": true,
+      "val_recall_at_t_low": 0.9817,
+      "val_specificity_at_t_low": 0.9453,
+      "val_recall_at_t_high": 0.9817,
+      "val_specificity_at_t_high": 0.9453,
+      "val_uncertain_referral_percentage": 0.0
+    }
+  }
+}

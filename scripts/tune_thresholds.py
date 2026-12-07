@@ -173,7 +173,7 @@ def derive_thresholds(val_labels, val_probs, target_recall=0.95, target_specific
   }
 
 
-def tune_thresholds(config_path="configs/densenet121.yaml", data_root=".", ckpt_dir=None, mask_mode="none", mask_ring=0.10, clahe=None):
+def tune_thresholds(config_path="configs/densenet121.yaml", data_root=".", ckpt_dir=None, mask_mode="none", mask_ring=0.10, clahe=None, num_workers=0):
   with open(config_path, "r") as f:
     cfg = yaml.safe_load(f)
 
@@ -201,7 +201,10 @@ def tune_thresholds(config_path="configs/densenet121.yaml", data_root=".", ckpt_
       mask_mode=mask_mode,
       mask_ring=mask_ring,
   )
-  val_loader = DataLoader(val_ds, batch_size=cfg["training"]["batch_size"], shuffle=False, num_workers=0)
+  dl_kwargs = {"num_workers": num_workers}
+  if num_workers > 0:
+    dl_kwargs["persistent_workers"] = True
+  val_loader = DataLoader(val_ds, batch_size=cfg["training"]["batch_size"], shuffle=False, **dl_kwargs)
 
   model_name = cfg["model"].get("name", "densenet121")
   num_classes = cfg["model"].get("num_classes", 2)
@@ -264,6 +267,23 @@ def tune_thresholds(config_path="configs/densenet121.yaml", data_root=".", ckpt_
       **tuning_result,
   }
 
+  if "cohort" in val_df.columns:
+    cohorts_dict = {}
+    for cohort_name in sorted(val_df["cohort"].dropna().unique()):
+      c_mask = (val_df["cohort"] == cohort_name).values
+      c_labels = val_labels[c_mask]
+      c_probs = val_probs[c_mask]
+      if len(np.unique(c_labels)) > 1:
+        print(f"[PneumoScan Threshold Tuning] Deriving cohort '{cohort_name}' cutoff on {int(c_mask.sum())} val samples...")
+        cohorts_dict[str(cohort_name)] = derive_thresholds(
+            c_labels,
+            c_probs,
+            target_recall=target_recall,
+            target_specificity=target_specificity,
+        )
+    if cohorts_dict:
+      result["cohorts"] = cohorts_dict
+
   os.makedirs(os.path.dirname(output_path), exist_ok=True)
   with open(output_path, "w") as f:
     json.dump(result, f, indent=2)
@@ -281,6 +301,7 @@ if __name__ == "__main__":
   parser.add_argument("--mask_mode", type=str, default="none", choices=["none", "border_only", "center_only"])
   parser.add_argument("--mask_ring", type=float, default=0.10)
   parser.add_argument("--clahe", type=str, default=None, choices=["yes", "no"], help="Override CLAHE preprocessing: yes or no")
+  parser.add_argument("--num_workers", type=int, default=0)
   args = parser.parse_args()
   tune_thresholds(
       args.config,
@@ -289,4 +310,5 @@ if __name__ == "__main__":
       mask_mode=args.mask_mode,
       mask_ring=args.mask_ring,
       clahe=args.clahe,
+      num_workers=args.num_workers,
   )

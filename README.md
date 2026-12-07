@@ -202,6 +202,29 @@ All quantitative metrics reported below are loaded directly from verifiable JSON
 
 ---
 
+## 🚀 PneumoScan AI v2.0 (Adult RSNA Cohort, Quantitative Grad-CAM++ Localization & Clinical Capabilities)
+
+- **Adult RSNA Cohort Integration ([`results/v2/rsna_dataset_summary.json`](file:///d:/mini%20project/results/v2/rsna_dataset_summary.json)):** Filtered `25,408` adult (`>= 18y`, mean age `48.79y`; `1,276` pediatric records excluded) RSNA radiographs (`17,785` train / `3,811` val / `3,812` test, `0` patient overlap), including `844` positive adult test cases with `1,335` radiologist bounding boxes.
+- **Cross-Age Domain Shift & Unified Dual-Cohort Performance ([`results/v2/domain_shift_summary.json`](file:///d:/mini%20project/results/v2/domain_shift_summary.json), [`results/v2/unified_thresholds.json`](file:///d:/mini%20project/results/v2/unified_thresholds.json)):**
+
+| Model | Test Cohort | Cutoff / Band | ROC-AUC [95% CI] | Recall [95% CI] | Specificity [95% CI] | Inconclusive % |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| **V1 Pediatric-Only** | Pediatric Test (961) | 0.5672 | **0.9967** [0.9941, 0.9989] | 0.9799 [0.9689, 0.9898] | 0.9674 [0.9428, 0.9900] | 0.0% |
+| **V1 Pediatric-Only** | Adult RSNA Test (3,812) | 0.5672 | 0.7861 [0.7704, 0.8023] | 0.9645 [0.9524, 0.9766] | 0.3113 [0.2938, 0.3287] | 0.0% |
+| **V2 Unified DenseNet-121** | Pediatric Test (961) | 0.4705 | 0.9941 [0.9900, 0.9977] | **0.9839** [0.9741, 0.9921] | 0.9442 [0.9112, 0.9730] | 0.0% |
+| **V2 Unified DenseNet-121** | Adult RSNA Test (3,812) | 0.2226–0.4338 | **0.8560** [0.8432, 0.8693] | 0.5841 [0.5528, 0.6170] | **0.8925** [0.8817, 0.9035] | 36.02% |
+| **V2 Unified DenseNet-121** | Combined Test (4,773) | 0.2579–0.4306 | **0.9235** [0.9145, 0.9317] | 0.7761 [0.7490, 0.8005] | **0.8929** [0.8825, 0.9037] | 23.17% |
+
+*Measured Dual-Cohort Gains:* Adult Test ROC-AUC improves by **+0.0699** (`0.7861` -> `0.8560`) and Adult Specificity at $T_{\text{high}}$ improves by **+58.12%** (`31.13%` -> `89.25%`), while Pediatric Test AUC shifts by `-0.0026`.
+
+- **Quantitative Grad-CAM++ Localization ([`results/v2/gradcam_localization_metrics.json`](file:///d:/mini%20project/results/v2/gradcam_localization_metrics.json), [`results/v2/gradcam_localization_samples.png`](file:///d:/mini%20project/results/v2/gradcam_localization_samples.png)):** Evaluated on all `844` bounding-box-annotated positive adult test cases (`1,335` ground-truth boxes):
+  - **Pointing Game Strict Accuracy:** `21.09%` (`178/844`, V1 Zero-Shot) -> **`40.05%`** (`338/844`, V2 Unified, **+18.96%**)
+  - **Pointing Game 15px Tolerance:** `24.05%` (`203/844`, V1 Zero-Shot) -> **`44.19%`** (`373/844`, V2 Unified, **+20.14%**)
+  - **Mean Heatmap IoU ($\tau=0.50$ / $\tau=0.65$):** `0.0842` -> **`0.1008`** (`+0.0166`) and `0.0534` -> **`0.0667`** (`+0.0133`)
+- **Clinical Backend & UI Upgrade (`v2.0.0`):** Multi-model registry (`GET /models` serving `densenet_unified`, `densenet121`, `efficientnet_b0`, `resnet50`, `custom_cnn`), DICOM (`.dcm`) VOI LUT + `MONOCHROME1` ingestion with PHI stripping, age-routed cohort thresholds, 5-pass TTA epistemic uncertainty (`mean ± std`, 95% CI, confidence tier), 6-zone anatomical lung localization, structured preliminary screening notes, and up to 20-scan priority batch triage (`POST /predict-batch`). **Model output, requires radiologist review.**
+
+---
+
 ## 📄 Model Card
 For comprehensive model documentation adhering to Mitchell et al. (2019), see [MODEL_CARD.md](file:///d:/mini%20project/MODEL_CARD.md).
 
@@ -233,8 +256,8 @@ For comprehensive model documentation adhering to Mitchell et al. (2019), see [M
 | Multi-Architecture Comparison | **Done** | `results/comparison.csv`, `results/model_comparison.png` (DenseNet, CNN, EfficientNet, ResNet) |
 | Grad-CAM++ Saliency Maps & Analysis | **Done** | `results/error_analysis/`, `results/gradcam_correct/` (16 correct overlays) |
 | Streamlit Clinical Dashboard | **Done** | `app/app.py`, `app/engine.py` (Streamlit interactive UI) |
-| FastAPI REST Inference Service | **Done** | `app/backend/main.py`, `tests/test_backend.py` (7/7 unit tests passing) |
-| Modern React/Vite MD3 Frontend | **Done** | `app/frontend/` (Analyze, Performance, Limitations tabs, Grad-CAM slider) |
+| FastAPI REST Inference Service | **Done** | `app/backend/main.py`, `tests/test_backend.py` (12/12 unit tests passing) |
+| Modern React/Vite MD3 Frontend | **Done** | `app/frontend/` (Multi-model Analyze, Batch Triage Queue, V2 Performance Benchmarks) |
 | Docker Containerization | **Done** | `Dockerfile`, `docker-compose.yml`, `requirements-backend.txt` |
 | CI/CD Pipeline Automation | **Done** | `.github/workflows/ci.yml` (Lint, compile, pytest, Docker dry-run) |
 | Model Reporting Standardization | **Done** | `MODEL_CARD.md` (Following Mitchell et al. 2019 guidelines) |

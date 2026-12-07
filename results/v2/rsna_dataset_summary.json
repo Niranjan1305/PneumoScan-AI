@@ -1,0 +1,81 @@
+{
+  "timestamp": "2026-12-07T22:06:37.467078",
+  "seed": 42,
+  "manifest_path": "data/rsna_adult_splits.csv",
+  "png_cache_dir": "data/rsna/processed_adult_png",
+  "png_size": 512,
+  "dicom_audit_counts": {
+    "adult_kept": 25408,
+    "pediatric_excluded": 1276,
+    "missing_age": 0,
+    "missing_dcm": 0
+  },
+  "adult_total_images": 25408,
+  "adult_unique_patients": 25408,
+  "age_min_years": 18.0,
+  "age_max_years": 155.0,
+  "age_mean_years": 48.79,
+  "total_bbox_images": 5627,
+  "total_boxes": 8945,
+  "view_position_totals": {
+    "PA": 13949,
+    "AP": 11459
+  },
+  "sex_totals": {
+    "M": 14387,
+    "F": 11021
+  },
+  "splits": {
+    "train": {
+      "total_images": 17785,
+      "unique_patients": 17785,
+      "pneumonia_cases": 3939,
+      "normal_cases": 13846,
+      "bbox_images": 3939,
+      "total_boxes": 6288,
+      "view_position_counts": {
+        "PA": 9764,
+        "AP": 8021
+      },
+      "detailed_class_counts": {
+        "No Lung Opacity / Not Normal": 7976,
+        "Normal": 5870,
+        "Lung Opacity": 3939
+      }
+    },
+    "val": {
+      "total_images": 3811,
+      "unique_patients": 3811,
+      "pneumonia_cases": 844,
+      "normal_cases": 2967,
+      "bbox_images": 844,
+      "total_boxes": 1322,
+      "view_position_counts": {
+        "PA": 2092,
+        "AP": 1719
+      },
+      "detailed_class_counts": {
+        "No Lung Opacity / Not Normal": 1678,
+        "Normal": 1289,
+        "Lung Opacity": 844
+      }
+    },
+    "test": {
+      "total_images": 3812,
+      "unique_patients": 3812,
+      "pneumonia_cases": 844,
+      "normal_cases": 2968,
+      "bbox_images": 844,
+      "total_boxes": 1335,
+      "view_position_counts": {
+        "PA": 2093,
+        "AP": 1719
+      },
+      "detailed_class_counts": {
+        "No Lung Opacity / Not Normal": 1738,
+        "Normal": 1230,
+        "Lung Opacity": 844
+      }
+    }
+  }
+}

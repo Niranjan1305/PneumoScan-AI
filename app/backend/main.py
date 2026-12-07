@@ -5,21 +5,23 @@ import json
 import os
 from pathlib import Path
 import sys
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from typing import Any, Dict, List, Optional, Tuple
+
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse
 import numpy as np
 import pandas as pd
 from PIL import Image
 
 # Ensure project root is in sys.path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
-from app.engine import PneumoScanEngine
+from app.backend.engine import DISCLAIMER_CORE, FULL_DISCLAIMER, PneumoScanEngine
 
 app = FastAPI(
     title="PneumoScan AI API",
-    description="Diagnostic assistance API for pediatric chest X-ray screening. Model output, requires radiologist review.",
-    version="1.0.0",
+    description=f"Dual-cohort clinical screening assistance API for pediatric and adult chest X-rays. {DISCLAIMER_CORE}.",
+    version="2.0.0",
 )
 
 # Enable CORS for local React/Vite development frontends
@@ -37,15 +39,22 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Global engine instance initialized on startup
-engine: PneumoScanEngine = None
+MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MB per file
+MAX_BATCH_FILES = 20
+VALID_EXTS = (".jpg", ".jpeg", ".png", ".dcm", ".dicom")
+
+# Global engine instance initialized on demand
+engine: Optional[PneumoScanEngine] = None
 
 
 def get_engine() -> PneumoScanEngine:
   global engine
   if engine is None:
-    # Use CPU by default for robust production serving
-    engine = PneumoScanEngine(config_path="configs/densenet121.yaml", device="cpu")
+    engine = PneumoScanEngine(
+        config_path="configs/v2_densenet_unified.yaml",
+        device="cpu",
+        default_model_id="densenet_unified",
+    )
   return engine
 
 
@@ -57,12 +66,140 @@ def numpy_to_base64_png(arr: np.ndarray) -> str:
   return base64.b64encode(buf.getvalue()).decode("utf-8")
 
 
+def _load_json_if_exists(path: str):
+  if os.path.exists(path):
+    with open(path, "r", encoding="utf-8") as f:
+      return json.load(f)
+  return None
+
+
+def _parse_bool_flag(val: Any, default: bool = True) -> bool:
+  if val is None:
+    return default
+  if isinstance(val, bool):
+    return val
+  s = str(val).strip().lower()
+  if s in ("true", "1", "yes", "y", "on"):
+    return True
+  if s in ("false", "0", "no", "n", "off"):
+    return False
+  return default
+
+
+async def _resolve_predict_params(
+    request: Request,
+    eng: PneumoScanEngine,
+    model_id: Optional[str],
+    cohort: Optional[str],
+    enable_tta: Optional[bool],
+) -> Tuple[str, str, bool]:
+  form_data = await request.form()
+  resolved_model_id = model_id or form_data.get("model_id") or eng.default_model_id
+  resolved_cohort = cohort or form_data.get("cohort") or "auto"
+  if enable_tta is not None:
+    resolved_tta = bool(enable_tta)
+  else:
+    resolved_tta = _parse_bool_flag(form_data.get("enable_tta"), default=True)
+
+  available_models = list(eng._registry.keys())
+  if resolved_model_id not in available_models:
+    raise HTTPException(
+        status_code=400,
+        detail=f"Unknown model_id '{resolved_model_id}'. Available models: {available_models}",
+    )
+  if str(resolved_cohort).strip().lower() not in ("auto", "adult", "pediatric"):
+    raise HTTPException(
+        status_code=400,
+        detail=f"Invalid cohort '{resolved_cohort}'. Must be 'auto', 'adult', or 'pediatric'.",
+    )
+  return str(resolved_model_id), str(resolved_cohort).strip().lower(), resolved_tta
+
+
+def _validate_upload_metadata(upload: UploadFile) -> bool:
+  filename = (upload.filename or "").lower()
+  is_dicom = filename.endswith(".dcm") or filename.endswith(".dicom")
+  has_valid_ext = any(filename.endswith(ext) for ext in VALID_EXTS)
+  ct = (upload.content_type or "").lower()
+  has_valid_ct = any(t in ct for t in ("image/jpeg", "image/png", "dicom"))
+  if "dicom" in ct:
+    is_dicom = True
+
+  if not has_valid_ext and not has_valid_ct:
+    raise HTTPException(
+        status_code=400,
+        detail="Unsupported file format. Please upload a JPEG, PNG, or DICOM (.dcm) chest X-ray image.",
+    )
+  return is_dicom
+
+
+async def _read_validated_upload(upload: UploadFile) -> Tuple[bytes, bool]:
+  is_dicom = _validate_upload_metadata(upload)
+  content = await upload.read()
+  if len(content) == 0:
+    raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+  if len(content) > MAX_UPLOAD_BYTES:
+    raise HTTPException(
+        status_code=413,
+        detail=f"Payload too large. Upload size ({len(content) / (1024 * 1024):.1f}MB) exceeds the 15MB limit.",
+    )
+  if not is_dicom and len(content) > 132 and content[128:132] == b"DICM":
+    is_dicom = True
+  return content, is_dicom
+
+
+def _format_prediction_payload(pred_res: Dict[str, Any]) -> Dict[str, Any]:
+  orig_b64 = numpy_to_base64_png(pred_res["original_image"])
+  overlay_b64 = numpy_to_base64_png(pred_res["overlay_image"])
+  heatmap_b64 = numpy_to_base64_png(pred_res["heatmap"])
+
+  predicted_label = "PNEUMONIA" if pred_res["tier"] == "ELEVATED_SCORE" else "NORMAL"
+
+  return {
+      "probability": round(pred_res["probability"], 4),
+      "normal_probability": round(pred_res["normal_probability"], 4),
+      "predicted_label": predicted_label,
+      "tier": pred_res["tier"],
+      "badge": pred_res["badge"],
+      "color": pred_res["color"],
+      "operating_threshold": pred_res["t_high"],
+      "t_low": pred_res["t_low"],
+      "t_high": pred_res["t_high"],
+      "is_single_cutoff": pred_res["is_single_cutoff"],
+      "operating_band_display": pred_res["operating_band_display"],
+      "recommendation": pred_res["recommendation"],
+      "disclaimer": FULL_DISCLAIMER,
+      "original_image_base64": orig_b64,
+      "overlay_image_base64": overlay_b64,
+      "heatmap_base64": heatmap_b64,
+      # V2 clinical intelligence & cohort routing fields
+      "model_id": pred_res["model_id"],
+      "model_name": pred_res["model_name"],
+      "display_name": pred_res["display_name"],
+      "cohort_used": pred_res["cohort_used"],
+      "cohort_routing_source": pred_res["cohort_routing_source"],
+      "probability_mean": pred_res["probability_mean"],
+      "uncertainty_std": pred_res["uncertainty_std"],
+      "ci_95_approx": pred_res["ci_95_approx"],
+      "confidence_tier": pred_res["confidence_tier"],
+      "tta_enabled": pred_res["tta_enabled"],
+      "tta_view_probabilities": pred_res["tta_view_probabilities"],
+      "zone_activations": pred_res["zone_activations"],
+      "dominant_zone": pred_res["dominant_zone"],
+      "screening_note": pred_res["screening_note"],
+      "dicom_metadata": pred_res["dicom_metadata"],
+      "weights_source": pred_res["weights_source"],
+      "thresholds_source": pred_res["thresholds_source"],
+  }
+
+
 @app.get("/health")
 def health_check():
   eng = get_engine()
   return {
       "status": "healthy",
-      "model_loaded": eng.cfg.get("model", {}).get("name", "densenet121"),
+      "model_loaded": eng.default_model_id,
+      "default_model_id": eng.default_model_id,
+      "registered_models": list(eng._registry.keys()),
       "weights_source": eng.weights_source,
       "thresholds_source": eng.thresholds_source,
       "operating_threshold": eng.t_high,
@@ -72,11 +209,11 @@ def health_check():
   }
 
 
-def _load_json_if_exists(path: str):
-  if os.path.exists(path):
-    with open(path, "r") as f:
-      return json.load(f)
-  return None
+@app.get("/models")
+def list_registered_models():
+  """Returns the multi-model registry with threshold sources and verified benchmark metrics."""
+  eng = get_engine()
+  return eng.list_models()
 
 
 def _compute_subtype_breakdown(cutoff: float):
@@ -116,8 +253,8 @@ def _compute_subtype_breakdown(cutoff: float):
 
 @app.get("/metrics")
 def get_metrics():
-  """Serves verified JSON and CSV metrics artifacts strictly from results/."""
-  results = {}
+  """Serves verified JSON and CSV metrics artifacts strictly from results/ and results/v2/."""
+  results: Dict[str, Any] = {}
 
   test_metrics = _load_json_if_exists("results/test_metrics.json")
   if test_metrics is not None:
@@ -160,6 +297,19 @@ def get_metrics():
   else:
     results["comparison"] = []
 
+  # Append V2 metrics dynamically from results/v2/*.json
+  v2_domain_shift = _load_json_if_exists("results/v2/domain_shift_summary.json")
+  if v2_domain_shift is not None:
+    results["v2_domain_shift"] = v2_domain_shift
+
+  v2_gradcam_localization = _load_json_if_exists("results/v2/gradcam_localization_metrics.json")
+  if v2_gradcam_localization is not None:
+    results["v2_gradcam_localization"] = v2_gradcam_localization
+
+  v2_unified_thresholds = _load_json_if_exists("results/v2/unified_thresholds.json")
+  if v2_unified_thresholds is not None:
+    results["v2_unified_thresholds"] = v2_unified_thresholds
+
   return results
 
 
@@ -197,70 +347,123 @@ def get_demo_sample_file(filename: str):
 
 
 @app.post("/predict")
-async def predict_image(file: UploadFile = File(...)):
-  """Uploads a chest X-ray image (JPEG/PNG, DICOM experimental, <15MB)
+async def predict_image(
+    request: Request,
+    file: UploadFile = File(...),
+    model_id: Optional[str] = Query(default=None),
+    cohort: Optional[str] = Query(default=None),
+    enable_tta: Optional[bool] = Query(default=None),
+):
+  """Uploads a chest X-ray image (JPEG/PNG/DICOM, <15MB) and returns probability,
 
-  and returns model prediction, probability, operating cutoff,
-  and base64 Grad-CAM++ saliency overlays.
+  5-pass TTA epistemic uncertainty, cohort-routed thresholds, 6-zone Grad-CAM++ localization,
+  and a structured screening note.
   """
-  # 1. Validate file extension / format
-  filename = file.filename.lower() if file.filename else ""
-  valid_exts = [".jpg", ".jpeg", ".png", ".dcm", ".dicom"]
-  is_dicom = filename.endswith(".dcm") or filename.endswith(".dicom")
-  has_valid_ext = any(filename.endswith(ext) for ext in valid_exts)
-
-  if not has_valid_ext and not (file.content_type and any(t in file.content_type for t in ["image/jpeg", "image/png", "dicom"])):
-    raise HTTPException(
-        status_code=400,
-        detail="Unsupported file format. Please upload a JPEG or PNG chest X-ray image (DICOM experimental).",
-    )
-
-  # 2. In-memory read with 15MB limit check
-  content = await file.read()
-  if len(content) == 0:
-    raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-
-  max_bytes = 15 * 1024 * 1024  # 15 MB
-  if len(content) > max_bytes:
-    raise HTTPException(
-        status_code=413,
-        detail=f"Payload too large. Upload size ({len(content)/(1024*1024):.1f}MB) exceeds the 15MB limit.",
-    )
-
-  # 3. Forward pass through engine
+  content, is_dicom = await _read_validated_upload(file)
   eng = get_engine()
+  resolved_model_id, resolved_cohort, resolved_tta = await _resolve_predict_params(
+      request, eng, model_id, cohort, enable_tta
+  )
+
   try:
-    pred_res = eng.predict(content, is_dicom=is_dicom)
+    pred_res = eng.predict(
+        content,
+        is_dicom=is_dicom,
+        model_id=resolved_model_id,
+        cohort=resolved_cohort,
+        enable_tta=resolved_tta,
+    )
   except Exception as e:
     raise HTTPException(
         status_code=422,
         detail=f"Failed to decode and process medical image: {str(e)}",
     )
 
-  # 4. Convert images to base64
-  orig_b64 = numpy_to_base64_png(pred_res["original_image"])
-  overlay_b64 = numpy_to_base64_png(pred_res["overlay_image"])
-  heatmap_b64 = numpy_to_base64_png(pred_res["heatmap"])
+  return _format_prediction_payload(pred_res)
 
-  predicted_label = "PNEUMONIA" if pred_res["tier"] == "ELEVATED_SCORE" else "NORMAL"
+
+def _classify_triage_priority(payload: Dict[str, Any]) -> Tuple[int, str]:
+  """Maps prediction payload to (priority_bucket, triage_category):
+
+  0 = PNEUMONIA (high-risk elevated score)
+  1 = UNCERTAIN (indeterminate band or high TTA epistemic uncertainty / near cutoff)
+  2 = NORMAL (confident low score)
+  """
+  if payload["predicted_label"] == "PNEUMONIA":
+    return 0, "PNEUMONIA"
+  if payload["tier"] == "BORDERLINE" or "Uncertain" in payload["confidence_tier"]:
+    return 1, "UNCERTAIN"
+  return 2, "NORMAL"
+
+
+@app.post("/predict-batch")
+async def predict_batch(
+    request: Request,
+    files: List[UploadFile] = File(...),
+    model_id: Optional[str] = Query(default=None),
+    cohort: Optional[str] = Query(default=None),
+    enable_tta: Optional[bool] = Query(default=None),
+):
+  """Batch triage endpoint for up to 20 images/DICOMs, returning a priority-sorted worklist."""
+  if not files:
+    raise HTTPException(status_code=400, detail="No files provided for batch triage.")
+  if len(files) > MAX_BATCH_FILES:
+    raise HTTPException(
+        status_code=400,
+        detail=f"Batch size {len(files)} exceeds maximum limit of {MAX_BATCH_FILES} scans.",
+    )
+
+  eng = get_engine()
+  resolved_model_id, resolved_cohort, resolved_tta = await _resolve_predict_params(
+      request, eng, model_id, cohort, enable_tta
+  )
+
+  scored_items: List[Dict[str, Any]] = []
+  for upload in files:
+    content, is_dicom = await _read_validated_upload(upload)
+    try:
+      pred_res = eng.predict(
+          content,
+          is_dicom=is_dicom,
+          model_id=resolved_model_id,
+          cohort=resolved_cohort,
+          enable_tta=resolved_tta,
+      )
+    except Exception as e:
+      raise HTTPException(
+          status_code=422,
+          detail=f"Failed to process '{upload.filename}': {str(e)}",
+      )
+    payload = _format_prediction_payload(pred_res)
+    bucket, category = _classify_triage_priority(payload)
+    payload["filename"] = upload.filename or "unnamed_scan"
+    payload["priority_bucket"] = bucket
+    payload["triage_category"] = category
+    scored_items.append(payload)
+
+  # Priority sort: PNEUMONIA (0) first, UNCERTAIN (1) second, NORMAL (2) last; highest risk first within each bucket
+  scored_items.sort(
+      key=lambda item: (item["priority_bucket"], -item["probability"], -item["uncertainty_std"])
+  )
+  for rank_idx, item in enumerate(scored_items, start=1):
+    item["worklist_rank"] = rank_idx
+
+  pneumonia_count = sum(1 for x in scored_items if x["triage_category"] == "PNEUMONIA")
+  uncertain_count = sum(1 for x in scored_items if x["triage_category"] == "UNCERTAIN")
+  normal_count = sum(1 for x in scored_items if x["triage_category"] == "NORMAL")
 
   return {
-      "probability": round(pred_res["probability"], 4),
-      "normal_probability": round(pred_res["normal_probability"], 4),
-      "predicted_label": predicted_label,
-      "tier": pred_res["tier"],
-      "badge": pred_res["badge"],
-      "color": pred_res["color"],
-      "operating_threshold": pred_res["t_high"],
-      "t_low": pred_res["t_low"],
-      "t_high": pred_res["t_high"],
-      "is_single_cutoff": pred_res["is_single_cutoff"],
-      "operating_band_display": pred_res["operating_band_display"],
-      "recommendation": pred_res["recommendation"],
-      "disclaimer": "Model output, requires radiologist review. Screening aid only; does not provide definitive medical diagnosis.",
-      "original_image_base64": orig_b64,
-      "overlay_image_base64": overlay_b64,
-      "heatmap_base64": heatmap_b64,
+      "model_id": resolved_model_id,
+      "cohort_requested": resolved_cohort,
+      "tta_enabled": resolved_tta,
+      "count": len(scored_items),
+      "summary": {
+          "pneumonia_count": pneumonia_count,
+          "uncertain_count": uncertain_count,
+          "normal_count": normal_count,
+      },
+      "disclaimer": FULL_DISCLAIMER,
+      "results": scored_items,
   }
 
 
