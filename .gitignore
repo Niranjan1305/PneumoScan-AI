@@ -7,17 +7,23 @@ __pycache__/
 # Datasets & models
 data/chest_xray/
 data/rsna/
+data/nih_sample/
 data/rsna_adult_splits.csv
 data/unified_splits.csv
+data/*.db
+*.db
 *.pth
+*.onnx
 models/*.pth
 models/v2/*.pth
+models/v3/*.onnx
 
 # Results archives & distribution
 results/*.zip
 results/*.csv
 results/**/*_predictions.csv
 results/v2/**/*_predictions.csv
+results/v3/**/*_predictions.csv
 !results/comparison.csv
 results/*.png
 !results/model_comparison.png
@@ -33,6 +39,7 @@ kaggle.json
 **/kaggle.json
 
 # Frontend
+node_modules/
 app/frontend/node_modules/
 app/frontend/dist/
 .playwright-mcp/

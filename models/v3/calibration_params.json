@@ -1,0 +1,56 @@
+{
+  "timestamp": "2026-12-07T23:26:59.589563",
+  "source_weights": "models/v2/densenet_unified.pth",
+  "source_thresholds": "results/v2/unified_thresholds.json",
+  "fitting_split": "val",
+  "val_counts": {
+    "overall": 4669,
+    "adult": 3811,
+    "pediatric": 858
+  },
+  "temperatures": {
+    "overall": 0.507238,
+    "adult": 0.526498,
+    "pediatric": 0.355794
+  },
+  "lbfgs_val_fit": {
+    "overall": {
+      "temperature": 0.507238,
+      "val_nll_before": 0.357709,
+      "val_nll_after": 0.311036,
+      "val_nll_reduction": 0.046674
+    },
+    "adult": {
+      "temperature": 0.526498,
+      "val_nll_before": 0.404302,
+      "val_nll_after": 0.361883,
+      "val_nll_reduction": 0.042419
+    },
+    "pediatric": {
+      "temperature": 0.355794,
+      "val_nll_before": 0.150759,
+      "val_nll_after": 0.077216,
+      "val_nll_reduction": 0.073542
+    }
+  },
+  "calibrated_thresholds": {
+    "overall": {
+      "uncalibrated_t_low": 0.2579,
+      "uncalibrated_t_high": 0.4306,
+      "calibrated_t_low": 0.110695,
+      "calibrated_t_high": 0.365671
+    },
+    "adult": {
+      "uncalibrated_t_low": 0.2226,
+      "uncalibrated_t_high": 0.4338,
+      "calibrated_t_low": 0.085077,
+      "calibrated_t_high": 0.376151
+    },
+    "pediatric": {
+      "uncalibrated_t_low": 0.4705,
+      "uncalibrated_t_high": 0.4705,
+      "calibrated_t_low": 0.417745,
+      "calibrated_t_high": 0.417745
+    }
+  }
+}
