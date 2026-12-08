@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 import sys
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -13,15 +13,17 @@ from fastapi.responses import FileResponse
 import numpy as np
 import pandas as pd
 from PIL import Image
+from pydantic import BaseModel
 
 # Ensure project root is in sys.path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
+from app.backend.audit_db import get_feedback_summary, init_audit_db, insert_feedback_entry
 from app.backend.engine import DISCLAIMER_CORE, FULL_DISCLAIMER, PneumoScanEngine
 
 app = FastAPI(
     title="PneumoScan AI API",
     description=f"Dual-cohort clinical screening assistance API for pediatric and adult chest X-rays. {DISCLAIMER_CORE}.",
-    version="2.0.0",
+    version="3.0.0",
 )
 
 # Enable CORS for local React/Vite development frontends
@@ -92,10 +94,12 @@ async def _resolve_predict_params(
     model_id: Optional[str],
     cohort: Optional[str],
     enable_tta: Optional[bool],
-) -> Tuple[str, str, bool]:
+    runtime: Optional[str] = None,
+) -> Tuple[str, str, bool, str]:
   form_data = await request.form()
   resolved_model_id = model_id or form_data.get("model_id") or eng.default_model_id
   resolved_cohort = cohort or form_data.get("cohort") or "auto"
+  resolved_runtime = str(runtime or form_data.get("runtime") or "pytorch").strip().lower()
   if enable_tta is not None:
     resolved_tta = bool(enable_tta)
   else:
@@ -112,7 +116,27 @@ async def _resolve_predict_params(
         status_code=400,
         detail=f"Invalid cohort '{resolved_cohort}'. Must be 'auto', 'adult', or 'pediatric'.",
     )
-  return str(resolved_model_id), str(resolved_cohort).strip().lower(), resolved_tta
+  if resolved_runtime in ("int8", "onnx_int8", "quint8"):
+    raise HTTPException(
+        status_code=400,
+        detail=(
+            "Uncalibrated INT8 runtime is disabled for clinical safety due to probability drift "
+            "verified in results/v3/onnx_benchmark.json. Use runtime='onnx' (FP32) or 'pytorch'."
+        ),
+    )
+  if resolved_runtime not in ("pytorch", "onnx"):
+    raise HTTPException(
+        status_code=400,
+        detail=f"Invalid runtime '{resolved_runtime}'. Must be 'pytorch' or 'onnx'.",
+    )
+  if resolved_runtime == "onnx":
+    onnx_path = eng._registry[str(resolved_model_id)].get("onnx_fp32_path")
+    if not onnx_path or not os.path.exists(onnx_path):
+      raise HTTPException(
+          status_code=400,
+          detail=f"ONNX FP32 runtime is not exported for model_id '{resolved_model_id}'. Use 'pytorch'.",
+      )
+  return str(resolved_model_id), str(resolved_cohort).strip().lower(), resolved_tta, resolved_runtime
 
 
 def _validate_upload_metadata(upload: UploadFile) -> bool:
@@ -171,10 +195,19 @@ def _format_prediction_payload(pred_res: Dict[str, Any]) -> Dict[str, Any]:
       "original_image_base64": orig_b64,
       "overlay_image_base64": overlay_b64,
       "heatmap_base64": heatmap_b64,
-      # V2 clinical intelligence & cohort routing fields
+      # V2 & V3 clinical intelligence, calibration, ONNX runtime & cohort routing fields
+      "scan_id": pred_res["scan_id"],
       "model_id": pred_res["model_id"],
       "model_name": pred_res["model_name"],
       "display_name": pred_res["display_name"],
+      "runtime_used": pred_res["runtime_used"],
+      "inference_latency_ms": pred_res["inference_latency_ms"],
+      "calibrated_probability": pred_res["calibrated_probability"],
+      "raw_probability": pred_res["raw_probability"],
+      "temperature_applied": pred_res["temperature_applied"],
+      "calibrated_t_low": pred_res["calibrated_t_low"],
+      "calibrated_t_high": pred_res["calibrated_t_high"],
+      "calibrated_operating_threshold": pred_res["calibrated_t_high"],
       "cohort_used": pred_res["cohort_used"],
       "cohort_routing_source": pred_res["cohort_routing_source"],
       "probability_mean": pred_res["probability_mean"],
@@ -310,6 +343,19 @@ def get_metrics():
   if v2_unified_thresholds is not None:
     results["v2_unified_thresholds"] = v2_unified_thresholds
 
+  # Append V3 calibration, fairness, ONNX runtime, and external NIH confounder artifacts
+  v3_cal = _load_json_if_exists("results/v3/calibration_and_fairness.json")
+  if v3_cal is not None:
+    results["v3_calibration_fairness"] = v3_cal
+
+  v3_onnx = _load_json_if_exists("results/v3/onnx_benchmark.json")
+  if v3_onnx is not None:
+    results["v3_onnx_benchmark"] = v3_onnx
+
+  v3_nih = _load_json_if_exists("results/v3/nih_confounder_audit.json")
+  if v3_nih is not None:
+    results["v3_nih_confounders"] = v3_nih
+
   return results
 
 
@@ -353,16 +399,17 @@ async def predict_image(
     model_id: Optional[str] = Query(default=None),
     cohort: Optional[str] = Query(default=None),
     enable_tta: Optional[bool] = Query(default=None),
+    runtime: Optional[str] = Query(default=None),
 ):
-  """Uploads a chest X-ray image (JPEG/PNG/DICOM, <15MB) and returns probability,
+  """Uploads a chest X-ray image (JPEG/PNG/DICOM, <15MB) and returns calibrated probability,
 
   5-pass TTA epistemic uncertainty, cohort-routed thresholds, 6-zone Grad-CAM++ localization,
-  and a structured screening note.
+  and a structured screening note. Supports runtime='pytorch' or 'onnx' (FP32).
   """
   content, is_dicom = await _read_validated_upload(file)
   eng = get_engine()
-  resolved_model_id, resolved_cohort, resolved_tta = await _resolve_predict_params(
-      request, eng, model_id, cohort, enable_tta
+  resolved_model_id, resolved_cohort, resolved_tta, resolved_runtime = await _resolve_predict_params(
+      request, eng, model_id, cohort, enable_tta, runtime
   )
 
   try:
@@ -372,6 +419,7 @@ async def predict_image(
         model_id=resolved_model_id,
         cohort=resolved_cohort,
         enable_tta=resolved_tta,
+        runtime=resolved_runtime,
     )
   except Exception as e:
     raise HTTPException(
@@ -403,6 +451,7 @@ async def predict_batch(
     model_id: Optional[str] = Query(default=None),
     cohort: Optional[str] = Query(default=None),
     enable_tta: Optional[bool] = Query(default=None),
+    runtime: Optional[str] = Query(default=None),
 ):
   """Batch triage endpoint for up to 20 images/DICOMs, returning a priority-sorted worklist."""
   if not files:
@@ -414,8 +463,8 @@ async def predict_batch(
     )
 
   eng = get_engine()
-  resolved_model_id, resolved_cohort, resolved_tta = await _resolve_predict_params(
-      request, eng, model_id, cohort, enable_tta
+  resolved_model_id, resolved_cohort, resolved_tta, resolved_runtime = await _resolve_predict_params(
+      request, eng, model_id, cohort, enable_tta, runtime
   )
 
   scored_items: List[Dict[str, Any]] = []
@@ -428,6 +477,7 @@ async def predict_batch(
           model_id=resolved_model_id,
           cohort=resolved_cohort,
           enable_tta=resolved_tta,
+          runtime=resolved_runtime,
       )
     except Exception as e:
       raise HTTPException(
@@ -456,6 +506,7 @@ async def predict_batch(
       "model_id": resolved_model_id,
       "cohort_requested": resolved_cohort,
       "tta_enabled": resolved_tta,
+      "runtime_requested": resolved_runtime,
       "count": len(scored_items),
       "summary": {
           "pneumonia_count": pneumonia_count,
@@ -465,6 +516,48 @@ async def predict_batch(
       "disclaimer": FULL_DISCLAIMER,
       "results": scored_items,
   }
+
+
+class FeedbackSubmission(BaseModel):
+  scan_id: Optional[str] = None
+  filename: str
+  model_id: str
+  cohort: str
+  predicted_label: str
+  probability: float
+  confidence_tier: Optional[str] = None
+  dominant_zone: Optional[str] = None
+  clinician_verdict: Literal[
+      "confirmed_ai",
+      "false_positive",
+      "false_negative",
+      "uncertain_escalated",
+  ]
+  corrected_label: str
+  radiologist_notes: Optional[str] = ""
+
+
+@app.post("/feedback")
+def submit_clinician_feedback(payload: FeedbackSubmission):
+  """Persists radiologist confirmation/override telemetry into data/clinical_audit.db."""
+  init_audit_db()
+  record = insert_feedback_entry(payload.model_dump())
+  summary = get_feedback_summary(limit=20)
+  return {
+      "status": "recorded",
+      "record": record,
+      "summary": summary,
+      "disclaimer": FULL_DISCLAIMER,
+  }
+
+
+@app.get("/feedback/summary")
+def read_feedback_summary(limit: int = Query(default=20, ge=1, le=200)):
+  """Returns cumulative clinician-in-the-loop agreement telemetry and recent audit log entries."""
+  init_audit_db()
+  summary = get_feedback_summary(limit=limit)
+  summary["disclaimer"] = FULL_DISCLAIMER
+  return summary
 
 
 if __name__ == "__main__":

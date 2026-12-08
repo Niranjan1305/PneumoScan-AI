@@ -1,15 +1,22 @@
 import io
 import json
+import math
 import os
 from pathlib import Path
 import re
 import sys
 import threading
+import time
 from typing import Any, Dict, List, Optional, Tuple
+import uuid
 
 import cv2
 import numpy as np
 import pandas as pd
+try:
+  import onnxruntime as ort
+except ImportError:
+  ort = None
 import pydicom
 try:
   from pydicom.pixels import apply_voi_lut
@@ -74,6 +81,21 @@ def _load_json_safe(path: str) -> Optional[Dict[str, Any]]:
     with open(path, "r", encoding="utf-8") as f:
       return json.load(f)
   return None
+
+
+def _logits_to_pos_probs_np(logits: np.ndarray, temperature: float = 1.0) -> np.ndarray:
+  scaled = logits.astype(np.float64) / float(temperature)
+  scaled -= np.max(scaled, axis=1, keepdims=True)
+  exps = np.exp(scaled)
+  return (exps / np.sum(exps, axis=1, keepdims=True))[:, 1]
+
+
+def _map_threshold_for_temp(uncal_threshold: float, temperature: float) -> float:
+  if abs(temperature - 1.0) < 1e-6:
+    return float(uncal_threshold)
+  c = min(max(float(uncal_threshold), 1e-7), 1.0 - 1e-7)
+  logit_c = math.log(c / (1.0 - c))
+  return float(1.0 / (1.0 + math.exp(-logit_c / float(temperature))))
 
 
 def _load_comparison_lookup(csv_path: str = "results/comparison.csv") -> Dict[str, Dict[str, Any]]:
@@ -217,8 +239,10 @@ class PneumoScanEngine:
       self.default_model_id = "densenet_unified"
 
     self._model_cache: Dict[str, _CachedModelEntry] = {}
+    self._onnx_cache: Dict[str, Any] = {}
     self._registry: Dict[str, Dict[str, Any]] = {}
     self._unified_thresholds: Optional[Dict[str, Any]] = None
+    self._calibration_params: Optional[Dict[str, Any]] = _load_json_safe("models/v3/calibration_params.json")
     self._build_registry()
 
     # Load default model cleanly on startup; other models lazy-load on demand
@@ -247,6 +271,7 @@ class PneumoScanEngine:
     v2_overall = _load_json_safe("results/v2/unified_test_metrics.json")
     v2_adult = _load_json_safe("results/v2/unified_adult_test.json")
     v2_ped = _load_json_safe("results/v2/unified_pediatric_test.json")
+    v3_cal = self._calibration_params
 
     if unified_th is not None:
       u_t_low = float(unified_th["t_low"])
@@ -265,6 +290,7 @@ class PneumoScanEngine:
         "display_name": "V2 Unified DenseNet-121 (Pediatric + Adult)",
         "cohort_scope": "Pediatric + Adult (Dual-Cohort)",
         "weights_path": "models/v2/densenet_unified.pth",
+        "onnx_fp32_path": "models/v3/densenet_unified_fp32.onnx",
         "thresholds_source": u_th_source,
         "missing_thresholds": u_missing_th,
         "t_low": u_t_low,
@@ -273,6 +299,7 @@ class PneumoScanEngine:
         "band_empty": u_band_empty,
         "supports_cohort_routing": True,
         "cohort_thresholds": unified_th.get("cohorts", {}) if unified_th else {},
+        "calibration_temperatures": v3_cal.get("temperatures", {}) if v3_cal else {},
         "benchmark_metrics": {
             "combined_test_auc": v2_overall.get("roc_auc") if v2_overall else None,
             "adult_test_auc": v2_adult.get("roc_auc") if v2_adult else None,
@@ -317,11 +344,11 @@ class PneumoScanEngine:
 
     # Additional V1 Architectures from results/comparison.csv
     extra_specs = [
-        ("efficientnet_b0", "efficientnet_b0", "V1 EfficientNet-B0", "models/best_efficientnet_b0.pth", "EfficientNet-B0"),
-        ("resnet50", "resnet50", "V1 ResNet-50", "models/best_resnet50.pth", "ResNet-50"),
-        ("custom_cnn", "custom_cnn", "V1 Custom Small CNN", "models/best_custom_cnn.pth", "Custom Small CNN"),
+        ("efficientnet_b0", "efficientnet_b0", "V1 EfficientNet-B0", "models/best_efficientnet_b0.pth", "models/v3/efficientnet_b0_fp32.onnx", "EfficientNet-B0"),
+        ("resnet50", "resnet50", "V1 ResNet-50", "models/best_resnet50.pth", None, "ResNet-50"),
+        ("custom_cnn", "custom_cnn", "V1 Custom Small CNN", "models/best_custom_cnn.pth", None, "Custom Small CNN"),
     ]
-    for model_id, arch, display_name, w_path, csv_key in extra_specs:
+    for model_id, arch, display_name, w_path, onnx_path, csv_key in extra_specs:
       row_metrics = comp.get(csv_key, {})
       if "Operating_Cutoff" in row_metrics:
         cutoff = float(row_metrics["Operating_Cutoff"])
@@ -337,6 +364,7 @@ class PneumoScanEngine:
           "display_name": display_name,
           "cohort_scope": "Pediatric (V1 Kermany)",
           "weights_path": w_path,
+          "onnx_fp32_path": onnx_path,
           "thresholds_source": th_src,
           "missing_thresholds": miss_th,
           "t_low": cutoff,
@@ -351,6 +379,8 @@ class PneumoScanEngine:
     """Returns metadata for all registered models."""
     items = []
     for mid, spec in self._registry.items():
+      onnx_path = spec.get("onnx_fp32_path")
+      onnx_avail = bool(ort is not None and onnx_path and os.path.exists(onnx_path))
       item = {
           "model_id": mid,
           "architecture": spec["architecture"],
@@ -359,7 +389,11 @@ class PneumoScanEngine:
           "is_default": mid == self.default_model_id,
           "weights_path": spec["weights_path"],
           "weights_available": os.path.exists(spec["weights_path"]),
+          "onnx_fp32_path": onnx_path,
+          "onnx_available": onnx_avail,
+          "supported_runtimes": ["pytorch", "onnx"] if onnx_avail else ["pytorch"],
           "loaded_in_memory": mid in self._model_cache,
+          "onnx_loaded_in_memory": mid in self._onnx_cache,
           "thresholds_source": spec["thresholds_source"],
           "operating_cutoff": spec["operating_cutoff"],
           "t_low": spec["t_low"],
@@ -370,6 +404,8 @@ class PneumoScanEngine:
       }
       if spec.get("cohort_thresholds"):
         item["cohort_thresholds"] = spec["cohort_thresholds"]
+      if spec.get("calibration_temperatures"):
+        item["calibration_temperatures"] = spec["calibration_temperatures"]
       items.append(item)
     return {"default_model_id": self.default_model_id, "count": len(items), "models": items}
 
@@ -387,6 +423,39 @@ class PneumoScanEngine:
           device=self.device,
       )
     return self._model_cache[model_id]
+
+  def _get_or_load_onnx_session(self, model_id: str):
+    if ort is None:
+      raise RuntimeError("onnxruntime is not installed in this environment.")
+    spec = self._registry.get(model_id)
+    if not spec:
+      raise ValueError(f"Unknown model_id '{model_id}'.")
+    onnx_path = spec.get("onnx_fp32_path")
+    if not onnx_path or not os.path.exists(onnx_path):
+      raise ValueError(
+          f"ONNX FP32 runtime is not available for model_id '{model_id}'. Use runtime='pytorch'."
+      )
+    if model_id not in self._onnx_cache:
+      opts = ort.SessionOptions()
+      opts.intra_op_num_threads = 4
+      opts.inter_op_num_threads = 1
+      opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+      self._onnx_cache[model_id] = ort.InferenceSession(
+          onnx_path, sess_options=opts, providers=["CPUExecutionProvider"]
+      )
+    return self._onnx_cache[model_id]
+
+  def _resolve_temperature(self, model_id: str, cohort_used: str) -> float:
+    if model_id != "densenet_unified" or not self._calibration_params:
+      return 1.0
+    temps = self._calibration_params.get("temperatures", {})
+    if cohort_used == "adult" and "adult" in temps:
+      return float(temps["adult"])
+    if cohort_used == "pediatric" and "pediatric" in temps:
+      return float(temps["pediatric"])
+    if cohort_used == "unified_overall" and "overall" in temps:
+      return float(temps["overall"])
+    return 1.0
 
   def show_ui_banners(self):
     """Renders visible warning banners in Streamlit UI if thresholds or weights are missing."""
@@ -691,7 +760,7 @@ class PneumoScanEngine:
 
     return (
         f"Preliminary AI Screening Summary ({model_id}, {cohort_used} cohort{view_info}): "
-        f"{tier_label} — score {prob_mean:.4f} ({prob_mean * 100:.1f}%) vs. operating cutoff {t_high:.4f}. "
+        f"{tier_label} — calibrated score {prob_mean:.4f} ({prob_mean * 100:.1f}%) vs. cutoff {t_high:.4f}. "
         f"Confidence: {confidence_tier} (TTA std={uncertainty_std:.4f}). "
         f"{zone_sentence} "
         f"{DISCLAIMER_CORE}"
@@ -704,44 +773,67 @@ class PneumoScanEngine:
       model_id: Optional[str] = None,
       cohort: str = "auto",
       enable_tta: bool = True,
+      runtime: str = "pytorch",
   ) -> Dict[str, Any]:
     mid = model_id or self.default_model_id
+    runtime_norm = (runtime or "pytorch").strip().lower()
+    if runtime_norm in ("int8", "onnx_int8", "quint8"):
+      raise ValueError(
+          "Uncalibrated INT8 runtime is disabled for clinical safety due to probability drift "
+          "verified in results/v3/onnx_benchmark.json. Use runtime='onnx' (FP32) or 'pytorch'."
+      )
+    if runtime_norm not in ("pytorch", "onnx"):
+      raise ValueError(f"Unsupported runtime '{runtime}'. Expected 'pytorch' or 'onnx'.")
+
     entry = self._get_or_load_model(mid)
     spec = self._registry[mid]
+    ort_session = self._get_or_load_onnx_session(mid) if runtime_norm == "onnx" else None
 
     _, resized_img, tensor, dicom_meta = self._preprocess_core(file_bytes, is_dicom=is_dicom)
     t_low, t_high, is_single_cutoff, cohort_used, cohort_source = self._resolve_thresholds(
         mid, cohort, dicom_meta
     )
+    temperature = self._resolve_temperature(mid, cohort_used)
+    cal_t_low = round(_map_threshold_for_temp(t_low, temperature), 6)
+    cal_t_high = round(_map_threshold_for_temp(t_high, temperature), 6)
 
     with entry.lock:
-      with torch.no_grad():
-        if enable_tta:
-          tta_batch, tta_names = self._build_tta_batch(resized_img)
-          logits_batch = entry.model(tta_batch)
-          probs_batch = F.softmax(logits_batch, dim=1).cpu().numpy()
-          view_probs = [float(p) for p in probs_batch[:, 1]]
-          prob_mean = float(np.mean(view_probs))
-          uncertainty_std = float(np.std(view_probs))
+      t0_infer = time.perf_counter()
+      if enable_tta:
+        tta_batch, tta_names = self._build_tta_batch(resized_img)
+        if runtime_norm == "onnx" and ort_session is not None:
+          in_name = ort_session.get_inputs()[0].name
+          logits_np = ort_session.run(None, {in_name: tta_batch.cpu().numpy()})[0]
         else:
-          logits = entry.model(tensor)
-          probs_single = F.softmax(logits, dim=1).cpu().numpy()[0]
-          p0 = float(probs_single[1])
-          tta_names = ["original"]
-          view_probs = [p0]
-          prob_mean = p0
-          uncertainty_std = 0.0
+          with torch.no_grad():
+            logits_np = entry.model(tta_batch).cpu().numpy()
+      else:
+        tta_names = ["original"]
+        if runtime_norm == "onnx" and ort_session is not None:
+          in_name = ort_session.get_inputs()[0].name
+          logits_np = ort_session.run(None, {in_name: tensor.cpu().numpy()})[0]
+        else:
+          with torch.no_grad():
+            logits_np = entry.model(tensor).cpu().numpy()
+      inference_latency_ms = round((time.perf_counter() - t0_infer) * 1000.0, 2)
+
+      raw_view_probs = [float(p) for p in _logits_to_pos_probs_np(logits_np, temperature=1.0)]
+      cal_view_probs = [float(p) for p in _logits_to_pos_probs_np(logits_np, temperature=temperature)]
+
+      raw_prob_mean = float(np.mean(raw_view_probs))
+      prob_mean = float(np.mean(cal_view_probs))
+      uncertainty_std = float(np.std(cal_view_probs)) if enable_tta else 0.0
 
       cam = self._generate_cam_for_entry(entry, tensor, class_idx=1)
 
     ci_low = max(0.0, prob_mean - 1.96 * uncertainty_std)
     ci_high = min(1.0, prob_mean + 1.96 * uncertainty_std)
     ci_95_approx = [round(ci_low, 4), round(ci_high, 4)]
-    confidence_tier = classify_confidence_tier(prob_mean, uncertainty_std, t_high)
+    confidence_tier = classify_confidence_tier(prob_mean, uncertainty_std, cal_t_high)
 
-    # Triage classification
+    # Triage classification evaluated cleanly at calibrated equivalents (matching V2 boundaries)
     if is_single_cutoff:
-      if prob_mean >= t_high:
+      if prob_mean >= cal_t_high:
         tier = "ELEVATED_SCORE"
         badge = f"🔴 Elevated Score ({DISCLAIMER_CORE})"
         color = "#ef4444"
@@ -759,7 +851,7 @@ class PneumoScanEngine:
             "does not rule out pathology. Requires standard radiologist review and clinical correlation."
         )
     else:
-      if prob_mean >= t_high:
+      if prob_mean >= cal_t_high:
         tier = "ELEVATED_SCORE"
         badge = f"🔴 Elevated Score ({DISCLAIMER_CORE})"
         color = "#ef4444"
@@ -768,7 +860,7 @@ class PneumoScanEngine:
             "Screening aid only; does not confirm clinical diagnosis or specific pathology. "
             "Requires radiologist review."
         )
-      elif prob_mean < t_low:
+      elif prob_mean < cal_t_low:
         tier = "LOW_SCORE"
         badge = f"🟢 Low Score ({DISCLAIMER_CORE})"
         color = "#22c55e"
@@ -793,7 +885,7 @@ class PneumoScanEngine:
         cohort_used=cohort_used,
         tier=tier,
         prob_mean=prob_mean,
-        t_high=t_high,
+        t_high=cal_t_high,
         confidence_tier=confidence_tier,
         uncertainty_std=uncertainty_std,
         zone_activations=zone_activations,
@@ -807,15 +899,21 @@ class PneumoScanEngine:
     overlay = cv2.addWeighted(base_rgb, 0.65, heatmap, 0.35, 0)
 
     return {
+        "scan_id": str(uuid.uuid4()),
         "model_id": mid,
         "model_name": spec["architecture"],
         "display_name": spec["display_name"],
+        "runtime_used": "onnx_fp32" if runtime_norm == "onnx" else "pytorch_fp32",
+        "inference_latency_ms": inference_latency_ms,
         "cohort_used": cohort_used,
         "cohort_routing_source": cohort_source,
         "tier": tier,
         "badge": badge,
         "color": color,
         "probability": prob_mean,
+        "calibrated_probability": round(prob_mean, 4),
+        "raw_probability": round(raw_prob_mean, 4),
+        "temperature_applied": round(temperature, 6),
         "normal_probability": float(max(0.0, 1.0 - prob_mean)),
         "probability_mean": round(prob_mean, 4),
         "uncertainty_std": round(uncertainty_std, 4),
@@ -823,16 +921,18 @@ class PneumoScanEngine:
         "confidence_tier": confidence_tier,
         "tta_enabled": bool(enable_tta),
         "tta_view_probabilities": {
-            name: round(p, 4) for name, p in zip(tta_names, view_probs)
+            name: round(p, 4) for name, p in zip(tta_names, cal_view_probs)
         },
         "t_low": t_low,
         "t_high": t_high,
+        "calibrated_t_low": round(cal_t_low, 4),
+        "calibrated_t_high": round(cal_t_high, 4),
         "is_single_cutoff": is_single_cutoff,
         "band_empty": is_single_cutoff,
         "operating_band_display": (
-            f"Single Cutoff: {t_high:.4f} (band not needed)"
+            f"Single Cutoff: {cal_t_high:.4f} (V2 raw {t_high:.4f})"
             if is_single_cutoff
-            else f"Operating Band: T_low={t_low:.4f}, T_high={t_high:.4f}"
+            else f"Calibrated Band: T_low={cal_t_low:.4f}, T_high={cal_t_high:.4f}"
         ),
         "zone_activations": zone_activations,
         "dominant_zone": dominant_zone,
@@ -842,6 +942,6 @@ class PneumoScanEngine:
         "original_image": base_rgb,
         "overlay_image": overlay,
         "heatmap": heatmap,
-        "weights_source": entry.weights_source,
+        "weights_source": spec.get("onnx_fp32_path") if runtime_norm == "onnx" else entry.weights_source,
         "thresholds_source": spec["thresholds_source"],
     }

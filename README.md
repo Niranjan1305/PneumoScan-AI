@@ -225,6 +225,28 @@ All quantitative metrics reported below are loaded directly from verifiable JSON
 
 ---
 
+## 🛡️ PneumoScan AI v3.0 (Calibration, Subgroup Fairness, ONNX FP32 & External NIH Confounder Stress Test)
+
+- **L-BFGS Temperature Scaling ([`models/v3/calibration_params.json`](file:///d:/mini%20project/models/v3/calibration_params.json), [`results/v3/calibration_and_fairness.json`](file:///d:/mini%20project/results/v3/calibration_and_fairness.json), [`results/v3/reliability_diagram.png`](file:///d:/mini%20project/results/v3/reliability_diagram.png)):**
+  - Temperatures fitted strictly on `split == 'val'`: `T_adult = 0.526498`, `T_pediatric = 0.355794`, `T_overall = 0.507238` (mapped adult cutoffs: `T_low = 0.0851`, `T_high = 0.3762`; pediatric cutoff: `0.4177`).
+  - **Combined Test (`n=4,773`):** 15-bin ECE improves `0.0881` -> **`0.0163`** (`-0.0718`), Brier `0.1086` -> **`0.0988`**, NLL `0.3577` -> **`0.3132`**.
+  - **Adult Test (`n=3,812`):** ECE `0.0885` -> **`0.0177`** (`-0.0708`), Brier `0.1276` -> **`0.1183`**.
+  - **Pediatric Test (`n=961`):** ECE `0.0971` -> **`0.0147`** (`-0.0824`), Brier `0.0332` -> **`0.0215`**.
+- **Adult Subgroup Fairness & Confounder Analysis ([`results/v3/calibration_and_fairness.json`](file:///d:/mini%20project/results/v3/calibration_and_fairness.json)):**
+  - *RSNA Detailed Classes:* Clean `Normal` specificity **0.9951** (`6/1,230` FP, `0.49%` FPR), vs. `No Lung Opacity / Not Normal` specificity `0.8199` (`313/1,738` FP, `18.01%` FPR), confirming `313/319` (`98.1%`) of adult false positives occur on non-pneumonia thoracic abnormalities.
+  - *Projection View Parity:* `PA` (`n=2,093`, AUC `0.8074`, Recall `0.2073`, Specificity `0.9705`, ECE `0.0224`) vs. `AP` (`n=1,719`, AUC `0.8034`, Recall `0.6959`, Specificity `0.7537`, ECE `0.0381`).
+  - *Sex & Age Parity:* Female AUC `0.8706` vs. Male AUC `0.8442`; Age `18–39` AUC `0.8753` (`Recall=0.6423`), `40–59` AUC `0.8657` (`Recall=0.6072`), `60+` AUC `0.8132` (`Recall=0.4692`).
+- **ONNX FP32 vs. Dynamic INT8 CPU Benchmark ([`results/v3/onnx_benchmark.json`](file:///d:/mini%20project/results/v3/onnx_benchmark.json)):**
+  - *DenseNet Unified (`OMP_NUM_THREADS=4`):* ONNX FP32 (`26.91 MB`) cuts single-scan P50 latency `71.67 ms` -> **`20.83 ms`** (**3.44x speedup**), 5-pass TTA P50 `262.07 ms` -> **`119.94 ms`** (**2.19x**), Combined Test AUC **0.9235** (`max_abs_prob_drift = 4e-6`).
+  - *EfficientNet-B0:* ONNX FP32 (`15.27 MB`) cuts single-scan P50 `27.32 ms` -> **`6.87 ms`** (**3.98x speedup**), 5-pass TTA P50 `115.27 ms` -> **`43.34 ms`** (**2.66x**), Pediatric Test AUC **0.9943** (`max_abs_prob_drift = 5.4e-5`).
+  - *Safety Block on Uncalibrated Dynamic INT8:* Despite compressing disks to `7.47 MB` / `4.11 MB`, dynamic `QUInt8` degrades Test AUC to `0.6407` / `0.5247` (`max_abs_prob_drift >= 0.94`) and runs slower on x86 CPU (`50.58 ms` / `36.54 ms`), so INT8 is blocked in serving runtime.
+- **External NIH ChestX-ray14 Stress Test ([`results/v3/nih_confounder_audit.json`](file:///d:/mini%20project/results/v3/nih_confounder_audit.json), [`results/v3/nih_confounder_rates.png`](file:///d:/mini%20project/results/v3/nih_confounder_rates.png)):**
+  - Evaluated zero-shot across `5,313` adult NIH scans (`293` pediatric excluded) with `T_adult = 0.526498`: External Pneumonia vs. `No Finding` ROC-AUC **0.7765** (`0.7016` vs. all non-pneumonia).
+  - Clean `No Finding` (`n=2,886`) rule-in specificity **92.55%** (`7.45%` FP at calibrated `T_high`), rule-out specificity **68.75%** (`23.80%` gray-zone referral); true `Pneumonia` (`n=55`) flagged-or-uncertain sensitivity **69.09%**. Highest false-positive confounders: `Consolidation` (`41.21%`), `Edema` (`41.05%`), `Infiltration` (`28.99%`), `Effusion` (`26.19%`).
+- **V3 API & Clinical Audit Telemetry:** Added `runtime="onnx"` FP32 acceleration, temperature-scaled probabilities (`calibrated_probability`, `raw_probability`, `temperature_applied`), clinician feedback endpoints (`POST /feedback`, `GET /feedback/summary` persisted to `data/clinical_audit.db`), and printable clinical triage summaries. **Model output, requires radiologist review.**
+
+---
+
 ## 📄 Model Card
 For comprehensive model documentation adhering to Mitchell et al. (2019), see [MODEL_CARD.md](file:///d:/mini%20project/MODEL_CARD.md).
 
@@ -256,11 +278,11 @@ For comprehensive model documentation adhering to Mitchell et al. (2019), see [M
 | Multi-Architecture Comparison | **Done** | `results/comparison.csv`, `results/model_comparison.png` (DenseNet, CNN, EfficientNet, ResNet) |
 | Grad-CAM++ Saliency Maps & Analysis | **Done** | `results/error_analysis/`, `results/gradcam_correct/` (16 correct overlays) |
 | Streamlit Clinical Dashboard | **Done** | `app/app.py`, `app/engine.py` (Streamlit interactive UI) |
-| FastAPI REST Inference Service | **Done** | `app/backend/main.py`, `tests/test_backend.py` (12/12 unit tests passing) |
-| Modern React/Vite MD3 Frontend | **Done** | `app/frontend/` (Multi-model Analyze, Batch Triage Queue, V2 Performance Benchmarks) |
+| FastAPI REST Inference Service | **Done** | `app/backend/main.py`, `app/backend/audit_db.py`, `tests/test_backend.py` (V3 ONNX FP32 + calibration + SQLite audit) |
+| Modern React/Vite MD3 Frontend | **Done** | `app/frontend/` (ONNX runtime switch, calibrated risk badges, clinician feedback & print report, V3 benchmarks) |
 | Docker Containerization | **Done** | `Dockerfile`, `docker-compose.yml`, `requirements-backend.txt` |
 | CI/CD Pipeline Automation | **Done** | `.github/workflows/ci.yml` (Lint, compile, pytest, Docker dry-run) |
 | Model Reporting Standardization | **Done** | `MODEL_CARD.md` (Following Mitchell et al. 2019 guidelines) |
 | DenseNet-121 Masked Audits (Border/Center) | **Done** | `results/shortcut_audit.json` (Border-only AUC: 0.9886, Center-only AUC: 0.9958) |
 | EfficientNet-B0 Ablations (Loss & CLAHE) | **Done** | `results/ablations/ablation_summary.json` (Weighted BCE AUC: 0.9954, No-CLAHE AUC: 0.9924) |
-| External Multi-Center Cohort Validation | **Pending** | Requires external hospital imaging datasets |
+| External Multi-Center Cohort Validation | **Done** | `results/v3/nih_confounder_audit.json` (`5,313` adult NIH CXRs, Clean Spec `92.55%`, AUC `0.7765`) |

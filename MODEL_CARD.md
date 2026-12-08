@@ -138,7 +138,17 @@ To evaluate whether non-biological spatial markers or peripheral image regions c
 
 ---
 
-## 10. Ethical Considerations & Operational Guardrails
+## 10. PneumoScan AI v3.0 (Calibration, Fairness, ONNX FP32 & External NIH Confounder Audit)
+*Measured strictly from `models/v3/calibration_params.json`, `results/v3/calibration_and_fairness.json`, `results/v3/onnx_benchmark.json`, and `results/v3/nih_confounder_audit.json`:*
+
+- **L-BFGS Temperature Scaling Calibration:** Temperatures fitted strictly on `val` (`T_adult=0.526498`, `T_pediatric=0.355794`, `T_overall=0.507238`) cut 15-bin Combined Test (`n=4,773`) ECE from `0.0881` to **`0.0163`** (`-0.0718`, Brier `0.1086` -> **`0.0988`**), Adult Test (`n=3,812`) ECE `0.0885` -> **`0.0177`**, and Pediatric Test (`n=961`) ECE `0.0971` -> **`0.0147`**.
+- **Adult Fairness & Subgroup Parity (`n=3,812`):** Clean `Normal` specificity **0.9951** (`0.49%` FPR) vs. `No Lung Opacity / Not Normal` FPR `0.1801`; `PA` view AUC `0.8074` (`Recall=0.2073`, `Spec=0.9705`) vs. `AP` view AUC `0.8034` (`Recall=0.6959`, `Spec=0.7537`); `60+` age AUC `0.8132` (`Recall=0.4692`) vs. `18–39` AUC `0.8753` (`Recall=0.6423`).
+- **ONNX Runtime Benchmark (`OMP_NUM_THREADS=4`):** Opset-17 ONNX FP32 achieves **3.44x** speedup on `densenet_unified` (`71.67 ms -> 20.83 ms`, Combined AUC `0.9235`, `max_abs_prob_drift = 4e-6`) and **3.98x** speedup on `efficientnet_b0` (`27.32 ms -> 6.87 ms`, Pediatric AUC `0.9943`, `max_abs_prob_drift = 5.4e-5`). Dynamic `QUInt8` quantization is rejected in serving runtime due to severe AUC collapse (`0.6407` / `0.5247`).
+- **External NIH ChestX-ray14 Stress Test (`5,313` Adult Scans):** Pneumonia vs. `No Finding` ROC-AUC **0.7765**; clean `No Finding` rule-in specificity **92.55%** (`7.45%` FP); top airspace mimics: `Consolidation` (`41.21%` FP), `Edema` (`41.05%` FP), `Infiltration` (`28.99%` FP), `Effusion` (`26.19%` FP).
+
+---
+
+## 11. Ethical Considerations & Operational Guardrails
 1. **Model output, requires radiologist review:** PneumoScan AI is an auxiliary screening aid. It is not approved as an independent diagnostic medical device.
 2. **Pediatric Generalizability:** The dataset originates from a single pediatric referral center in southern China. Pre-clinical validation across international and community healthcare systems is mandatory before widespread deployment.
 3. **Grad-CAM++ Interpretability:** Saliency maps visualize convolutional gradient magnitudes. They indicate model attention, not tissue histology or bacterial etiologies.

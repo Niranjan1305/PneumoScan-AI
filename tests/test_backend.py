@@ -326,3 +326,124 @@ def test_predict_batch_triage_priority_and_limits():
   resp_limit = client.post("/predict-batch", files=too_many)
   assert resp_limit.status_code == 400
   assert "20" in resp_limit.json()["detail"]
+
+
+# ----------------- V3 PRODUCTION CALIBRATION, ONNX & AUDIT TESTS -----------------
+
+def test_v3_metrics_and_temperature_calibration_fields():
+  metrics_resp = client.get("/metrics")
+  assert metrics_resp.status_code == 200
+  mdata = metrics_resp.json()
+  assert "v3_calibration_fairness" in mdata
+  assert "v3_onnx_benchmark" in mdata
+  assert "v3_nih_confounders" in mdata
+
+  with open("models/v3/calibration_params.json", "r", encoding="utf-8") as f:
+    cal_params = json.load(f)
+
+  adult_dcm = _build_synthetic_dicom_bytes(photometric="MONOCHROME1", patient_age="045Y")
+  resp = client.post(
+      "/predict",
+      files={"file": ("v3_cal_adult.dcm", io.BytesIO(adult_dcm), "application/dicom")},
+  )
+  assert resp.status_code == 200
+  data = resp.json()
+  assert "scan_id" in data and len(data["scan_id"]) > 8
+  assert "calibrated_probability" in data
+  assert "raw_probability" in data
+  assert "temperature_applied" in data
+  assert data["temperature_applied"] == pytest.approx(cal_params["temperatures"]["adult"], abs=1e-5)
+  assert data["calibrated_t_low"] == pytest.approx(cal_params["calibrated_thresholds"]["adult"]["calibrated_t_low"], abs=1e-4)
+  assert data["calibrated_t_high"] == pytest.approx(cal_params["calibrated_thresholds"]["adult"]["calibrated_t_high"], abs=1e-4)
+
+
+def test_v3_onnx_fp32_runtime_and_int8_block():
+  models_resp = client.get("/models")
+  assert models_resp.status_code == 200
+  models_map = {m["model_id"]: m for m in models_resp.json()["models"]}
+  assert models_map["densenet_unified"]["onnx_available"] is True
+  assert models_map["efficientnet_b0"]["onnx_available"] is True
+
+  img = Image.fromarray(np.random.randint(30, 210, (224, 224), dtype=np.uint8))
+  buf_pt = io.BytesIO()
+  img.save(buf_pt, format="PNG")
+  png_bytes = buf_pt.getvalue()
+
+  r_pt = client.post(
+      "/predict?model_id=densenet_unified&runtime=pytorch",
+      files={"file": ("onnx_parity.png", io.BytesIO(png_bytes), "image/png")},
+  )
+  r_onnx = client.post(
+      "/predict?model_id=densenet_unified&runtime=onnx",
+      files={"file": ("onnx_parity.png", io.BytesIO(png_bytes), "image/png")},
+  )
+  assert r_pt.status_code == 200
+  assert r_onnx.status_code == 200
+  pt_data = r_pt.json()
+  onnx_data = r_onnx.json()
+  assert onnx_data["runtime_used"] == "onnx_fp32"
+  assert abs(onnx_data["calibrated_probability"] - pt_data["calibrated_probability"]) <= 1e-3
+  assert len(onnx_data["overlay_image_base64"]) > 100
+  assert len(onnx_data["zone_activations"]) == 6
+
+  # Uncalibrated INT8 must be blocked safely
+  r_int8 = client.post(
+      "/predict?model_id=densenet_unified&runtime=int8",
+      files={"file": ("blocked.png", io.BytesIO(png_bytes), "image/png")},
+  )
+  assert r_int8.status_code == 400
+  assert "INT8" in r_int8.json()["detail"]
+
+
+def test_v3_clinician_feedback_and_audit_summary(monkeypatch, tmp_path):
+  test_db = tmp_path / "test_clinical_audit.db"
+  monkeypatch.setenv("CLINICAL_AUDIT_DB", str(test_db))
+
+  r1 = client.post(
+      "/feedback",
+      json={
+          "filename": "scan_a.dcm",
+          "model_id": "densenet_unified",
+          "cohort": "adult",
+          "predicted_label": "PNEUMONIA",
+          "probability": 0.7812,
+          "confidence_tier": "High Confidence",
+          "dominant_zone": "Right Lower",
+          "clinician_verdict": "confirmed_ai",
+          "corrected_label": "PNEUMONIA",
+          "radiologist_notes": "Confirmed RLL consolidation",
+      },
+  )
+  assert r1.status_code == 200
+  d1 = r1.json()
+  assert d1["status"] == "recorded"
+  assert "Model output, requires radiologist review" in d1["disclaimer"]
+
+  r2 = client.post(
+      "/feedback",
+      json={
+          "filename": "scan_b.png",
+          "model_id": "densenet_unified",
+          "cohort": "adult",
+          "predicted_label": "PNEUMONIA",
+          "probability": 0.4510,
+          "confidence_tier": "Uncertain — Priority Radiologist Review",
+          "dominant_zone": "Left Lower",
+          "clinician_verdict": "false_positive",
+          "corrected_label": "NORMAL",
+          "radiologist_notes": "Pleural thickening mimic",
+      },
+  )
+  assert r2.status_code == 200
+
+  summary_resp = client.get("/feedback/summary")
+  assert summary_resp.status_code == 200
+  s = summary_resp.json()
+  assert s["total_reviewed"] == 2
+  assert s["confirmed_ai_count"] == 1
+  assert s["false_positive_count"] == 1
+  assert s["false_negative_count"] == 0
+  assert s["agreement_rate"] == pytest.approx(0.5, abs=1e-4)
+  assert len(s["recent_entries"]) == 2
+  assert s["recent_entries"][0]["filename"] == "scan_b.png"
+  assert "Model output, requires radiologist review" in s["disclaimer"]

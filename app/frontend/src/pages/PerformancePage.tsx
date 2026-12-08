@@ -83,6 +83,9 @@ export const PerformancePage: React.FC = () => {
   const v2Deltas = v2DomainShift?.measured_deltas;
   const v2Gradcam = metricsData.v2_gradcam_localization;
   const v2Thresholds = metricsData.v2_unified_thresholds;
+  const v3Cal = metricsData.v3_calibration_fairness;
+  const v3Onnx = metricsData.v3_onnx_benchmark;
+  const v3Nih = metricsData.v3_nih_confounders;
 
   const auc = tm.metrics?.roc_auc;
   const aucCI = tm.bootstrap_95_ci?.auc;
@@ -662,6 +665,228 @@ export const PerformancePage: React.FC = () => {
               </Grid>
             )}
           </Grid>
+        </Box>
+      )}
+
+      {/* Row 7: V3 Calibration, Subgroup Fairness, ONNX Runtime & NIH Confounder Stress Test */}
+      {(v3Cal || v3Onnx || v3Nih) && (
+        <Box sx={{ mt: 5 }}>
+          <Typography variant="h5" sx={{ fontWeight: 800, mb: 0.5 }}>
+            V3 Production Reliability: Calibration, Fairness, ONNX &amp; External NIH Stress Test
+          </Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
+            Loaded strictly from <code>results/v3/*.json</code> via <code>GET /metrics</code>. Model output, requires radiologist review.
+          </Typography>
+
+          {/* V3 Calibration Cards */}
+          {v3Cal?.calibration_evaluation_test && (
+            <Card sx={{ p: 3, mb: 4, border: '1px solid', borderColor: 'divider' }}>
+              <Typography variant="h6" sx={{ fontWeight: 700, mb: 0.5 }}>
+                Cohort-Specific L-BFGS Temperature Scaling (15-Bin ECE &amp; Brier Audit)
+              </Typography>
+              <Typography variant="body2" color="text.secondary" sx={{ mb: 2.5 }}>
+                Fitted strictly on validation split (
+                <code>
+                  T_adult={fmtNum(v3Cal.temperatures_fitted_on_val?.adult, 4)}, T_pediatric=
+                  {fmtNum(v3Cal.temperatures_fitted_on_val?.pediatric, 4)}, T_overall=
+                  {fmtNum(v3Cal.temperatures_fitted_on_val?.overall, 4)}
+                </code>
+                ) and evaluated once on held-out test scans.
+              </Typography>
+
+              <Grid container spacing={2} sx={{ mb: 3 }}>
+                {[
+                  v3Cal.calibration_evaluation_test.combined_test_cohort_temp,
+                  v3Cal.calibration_evaluation_test.adult_test,
+                  v3Cal.calibration_evaluation_test.pediatric_test,
+                ]
+                  .filter(Boolean)
+                  .map((entry: any) => (
+                    <Grid item xs={12} md={4} key={entry.cohort}>
+                      <Paper variant="outlined" sx={{ p: 2, borderRadius: 2, height: '100%' }}>
+                        <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                          {entry.cohort} (n={entry.samples_count})
+                        </Typography>
+                        <Typography variant="h5" sx={{ fontWeight: 800, color: 'primary.main', my: 0.75, fontVariantNumeric: 'tabular-nums' }}>
+                          ECE: {fmtNum(entry.before_calibration?.ece, 4)} &rarr; {fmtNum(entry.after_calibration?.ece, 4)}
+                        </Typography>
+                        <Typography variant="caption" sx={{ color: 'success.main', fontWeight: 700, display: 'block', mb: 0.5 }}>
+                          ECE Delta: {fmtNum(entry.ece_delta, 4)} &bull; Brier: {fmtNum(entry.before_calibration?.brier_score, 4)} &rarr;{' '}
+                          {fmtNum(entry.after_calibration?.brier_score, 4)}
+                        </Typography>
+                        <Typography variant="caption" color="text.secondary">
+                          NLL: {fmtNum(entry.before_calibration?.nll, 4)} &rarr; {fmtNum(entry.after_calibration?.nll, 4)}
+                        </Typography>
+                      </Paper>
+                    </Grid>
+                  ))}
+              </Grid>
+
+              {/* Subgroup Parity & RSNA Detailed Breakdown */}
+              {v3Cal.subgroup_fairness_adult_test && (
+                <Box>
+                  <Typography variant="subtitle1" sx={{ fontWeight: 700, mb: 1.5 }}>
+                    Adult Test Subgroup Fairness &amp; Acquisition Parity (Calibrated T_high=
+                    {fmtNum(v3Cal.subgroup_fairness_adult_test.operating_threshold_calibrated_t_high, 4)})
+                  </Typography>
+                  <TableContainer component={Paper} elevation={0} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2 }}>
+                    <Table size="small">
+                      <TableHead sx={{ backgroundColor: (t) => (t.palette.mode === 'light' ? '#F1F5F9' : '#1E293B') }}>
+                        <TableRow>
+                          <TableCell sx={{ fontWeight: 700 }}>Subgroup Axis</TableCell>
+                          <TableCell sx={{ fontWeight: 700 }}>Slice</TableCell>
+                          <TableCell sx={{ fontWeight: 700 }}>N (Pos / Norm)</TableCell>
+                          <TableCell sx={{ fontWeight: 700 }}>ROC-AUC</TableCell>
+                          <TableCell sx={{ fontWeight: 700 }}>Recall</TableCell>
+                          <TableCell sx={{ fontWeight: 700 }}>Specificity</TableCell>
+                          <TableCell sx={{ fontWeight: 700 }}>FPR</TableCell>
+                          <TableCell sx={{ fontWeight: 700 }}>15-Bin ECE</TableCell>
+                        </TableRow>
+                      </TableHead>
+                      <TableBody>
+                        {[
+                          { axis: 'Projection View', entries: v3Cal.subgroup_fairness_adult_test.projection_view_parity },
+                          { axis: 'Patient Sex', entries: v3Cal.subgroup_fairness_adult_test.sex_parity },
+                          { axis: 'Adult Age', entries: v3Cal.subgroup_fairness_adult_test.age_bracket_parity },
+                        ].flatMap(({ axis, entries }) =>
+                          Object.entries(entries || {}).map(([sliceName, m]: [string, any]) => (
+                            <TableRow key={`${axis}-${sliceName}`} hover>
+                              <TableCell sx={{ fontWeight: 600 }}>{axis}</TableCell>
+                              <TableCell>{sliceName}</TableCell>
+                              <TableCell>
+                                {m.n} ({m.pneumonia_cases}/{m.normal_cases})
+                              </TableCell>
+                              <TableCell sx={{ fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>{fmtNum(m.roc_auc, 4)}</TableCell>
+                              <TableCell sx={{ fontVariantNumeric: 'tabular-nums' }}>{fmtPct(m.recall, 2)}</TableCell>
+                              <TableCell sx={{ fontVariantNumeric: 'tabular-nums' }}>{fmtPct(m.specificity, 2)}</TableCell>
+                              <TableCell sx={{ fontVariantNumeric: 'tabular-nums' }}>{fmtPct(m.false_positive_rate, 2)}</TableCell>
+                              <TableCell sx={{ fontVariantNumeric: 'tabular-nums' }}>{fmtNum(m.ece_15_bins, 4)}</TableCell>
+                            </TableRow>
+                          )),
+                        )}
+                      </TableBody>
+                    </Table>
+                  </TableContainer>
+                </Box>
+              )}
+            </Card>
+          )}
+
+          {/* V3 ONNX Runtime Benchmark */}
+          {Array.isArray(v3Onnx?.variants) && v3Onnx.variants.length > 0 && (
+            <Card sx={{ p: 3, mb: 4, border: '1px solid', borderColor: 'divider' }}>
+              <Typography variant="h6" sx={{ fontWeight: 700, mb: 0.5 }}>
+                ONNX FP32 vs. Dynamic INT8 CPU Inference &amp; Drift Audit
+              </Typography>
+              <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+                Measured with <code>OMP_NUM_THREADS={v3Onnx.benchmark_config?.omp_num_threads}</code> across{' '}
+                {v3Onnx.benchmark_config?.timed_single_runs} single-scan runs and {v3Onnx.benchmark_config?.test_samples_evaluated}{' '}
+                test scans. ONNX FP32 delivers multi-fold CPU speedup with negligible drift; dynamic INT8 is disabled in production due to observed calibration/AUC loss.
+              </Typography>
+
+              <TableContainer component={Paper} elevation={0} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2 }}>
+                <Table size="small">
+                  <TableHead sx={{ backgroundColor: (t) => (t.palette.mode === 'light' ? '#F1F5F9' : '#1E293B') }}>
+                    <TableRow>
+                      <TableCell sx={{ fontWeight: 700 }}>Model</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>Runtime</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>Disk Size</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>Single P50 / P95</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>Speedup</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>5-Pass TTA P50</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>Combined Test AUC</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>Max Prob Drift</TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {v3Onnx.variants.map((row: any, idx: number) => (
+                      <TableRow key={`${row.model_key}-${row.runtime}-${idx}`} hover>
+                        <TableCell sx={{ fontWeight: 600 }}>{row.model_key}</TableCell>
+                        <TableCell>{row.runtime}</TableCell>
+                        <TableCell sx={{ fontVariantNumeric: 'tabular-nums' }}>{fmtNum(row.disk_size_mb, 2)} MB</TableCell>
+                        <TableCell sx={{ fontVariantNumeric: 'tabular-nums' }}>
+                          {fmtNum(row.single_scan_p50_ms, 2)} / {fmtNum(row.single_scan_p95_ms, 2)} ms
+                        </TableCell>
+                        <TableCell sx={{ fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>{fmtNum(row.speedup_vs_pytorch_fp32, 2)}x</TableCell>
+                        <TableCell sx={{ fontVariantNumeric: 'tabular-nums' }}>{fmtNum(row.tta_5pass_p50_ms, 2)} ms</TableCell>
+                        <TableCell sx={{ fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>{fmtNum(row.test_auc_combined, 4)}</TableCell>
+                        <TableCell sx={{ fontVariantNumeric: 'tabular-nums' }}>{fmtNum(row.max_abs_prob_drift, 6)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+            </Card>
+          )}
+
+          {/* V3 External NIH Cross-Hospital Confounder Stress Test */}
+          {v3Nih && (
+            <Card sx={{ p: 3, border: '1px solid', borderColor: 'divider' }}>
+              <Stack
+                direction={{ xs: 'column', md: 'row' }}
+                justifyContent="space-between"
+                alignItems={{ xs: 'flex-start', md: 'center' }}
+                spacing={1.5}
+                sx={{ mb: 2 }}
+              >
+                <Box>
+                  <Typography variant="h6" sx={{ fontWeight: 700 }}>
+                    External Zero-Shot NIH ChestX-ray14 Confounder Stress Test (n={v3Nih.cohort_counts?.adult_kept_ge_18y} Adults)
+                  </Typography>
+                  <Typography variant="body2" color="text.secondary">
+                    Multi-label thoracic mimic stress test using calibrated adult thresholds (<code>results/v3/nih_confounder_audit.json</code>).
+                  </Typography>
+                </Box>
+                <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                  <Chip
+                    size="small"
+                    color="primary"
+                    label={`No Finding Rule-In Spec: ${fmtPct(v3Nih.clean_normal_specificity_no_finding?.specificity_below_t_high, 2)}`}
+                    sx={{ fontWeight: 700 }}
+                  />
+                  <Chip
+                    size="small"
+                    variant="outlined"
+                    label={`Pneumonia vs Clean AUC: ${fmtNum(v3Nih.external_roc_auc?.pneumonia_vs_clean_no_finding, 4)}`}
+                    sx={{ fontWeight: 700 }}
+                  />
+                </Stack>
+              </Stack>
+
+              <TableContainer component={Paper} elevation={0} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2 }}>
+                <Table size="small">
+                  <TableHead sx={{ backgroundColor: (t) => (t.palette.mode === 'light' ? '#F1F5F9' : '#1E293B') }}>
+                    <TableRow>
+                      <TableCell sx={{ fontWeight: 700 }}>NIH Label (Excl. Co-Labeled Pneumonia)</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>Scans (n)</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>Rule-Out Normal %</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>Gray-Zone Review %</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>Positive Triage %</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>Mean Calibrated Prob</TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {[
+                      v3Nih.pneumonia_detection_nih_adult?.calibrated_operating_point,
+                      ...(v3Nih.confounder_pathology_breakdown_excluding_pneumonia?.pathologies || []),
+                      v3Nih.clean_normal_specificity_no_finding?.calibrated_operating_point_breakdown,
+                    ]
+                      .filter(Boolean)
+                      .map((row: any) => (
+                        <TableRow key={row.label} hover>
+                          <TableCell sx={{ fontWeight: 600 }}>{row.label}</TableCell>
+                          <TableCell>{row.n}</TableCell>
+                          <TableCell sx={{ fontVariantNumeric: 'tabular-nums' }}>{fmtNum(row.normal_triage_pct, 2)}%</TableCell>
+                          <TableCell sx={{ fontVariantNumeric: 'tabular-nums' }}>{fmtNum(row.uncertain_triage_pct, 2)}%</TableCell>
+                          <TableCell sx={{ fontVariantNumeric: 'tabular-nums', fontWeight: 700 }}>{fmtNum(row.positive_triage_pct, 2)}%</TableCell>
+                          <TableCell sx={{ fontVariantNumeric: 'tabular-nums' }}>{fmtNum(row.mean_calibrated_prob, 4)}</TableCell>
+                        </TableRow>
+                      ))}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+            </Card>
+          )}
         </Box>
       )}
     </Box>

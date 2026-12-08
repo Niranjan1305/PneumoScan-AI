@@ -24,12 +24,14 @@ import {
   TableContainer,
   TableHead,
   TableRow,
+  TextField,
   ToggleButton,
   ToggleButtonGroup,
   Typography,
 } from '@mui/material';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import CloudUploadIcon from '@mui/icons-material/CloudUpload';
+import PrintOutlinedIcon from '@mui/icons-material/PrintOutlined';
 import QueueIcon from '@mui/icons-material/Queue';
 import ScienceIcon from '@mui/icons-material/Science';
 import ShieldOutlinedIcon from '@mui/icons-material/ShieldOutlined';
@@ -52,6 +54,8 @@ interface RegisteredModel {
   cohort_scope: string;
   is_default: boolean;
   weights_available: boolean;
+  onnx_available?: boolean;
+  supported_runtimes?: string[];
   operating_cutoff: number;
   supports_cohort_routing: boolean;
 }
@@ -68,7 +72,15 @@ interface DicomMetadata {
 }
 
 interface PredictionResponse {
+  scan_id?: string;
   probability: number;
+  calibrated_probability?: number;
+  raw_probability?: number;
+  temperature_applied?: number;
+  runtime_used?: string;
+  inference_latency_ms?: number;
+  calibrated_t_low?: number;
+  calibrated_t_high?: number;
   normal_probability: number;
   predicted_label: string;
   tier: string;
@@ -99,6 +111,16 @@ interface PredictionResponse {
   dominant_zone: string;
   screening_note: string;
   dicom_metadata: DicomMetadata | null;
+}
+
+interface FeedbackSummary {
+  total_reviewed: number;
+  confirmed_ai_count: number;
+  false_positive_count: number;
+  false_negative_count: number;
+  uncertain_escalated_count: number;
+  agreement_rate: number | null;
+  agreement_rate_pct: number | null;
 }
 
 interface BatchItem extends PredictionResponse {
@@ -157,20 +179,180 @@ const getTriageCategoryChip = (category: BatchItem['triage_category']) => {
 
 interface DiagnosticPanelProps {
   prediction: PredictionResponse;
+  filename?: string;
   titlePrefix?: string;
+  feedbackSummary?: FeedbackSummary | null;
+  onFeedbackRecorded?: (summary: FeedbackSummary) => void;
 }
 
-const DiagnosticResultPanel: React.FC<DiagnosticPanelProps> = ({ prediction, titlePrefix }) => {
+const escapeHtml = (unsafe: string): string =>
+  unsafe
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+
+const printClinicalSummary = (prediction: PredictionResponse, filename: string) => {
+  const calProb = ((prediction.calibrated_probability ?? prediction.probability_mean) * 100).toFixed(1);
+  const rawProb = ((prediction.raw_probability ?? prediction.probability_mean) * 100).toFixed(1);
+  const zoneRows = ZONE_ORDER.map((z) => {
+    const pct = ((prediction.zone_activations?.[z] ?? 0) * 100).toFixed(1);
+    return `<tr><td>${escapeHtml(z)}</td><td>${pct}%</td></tr>`;
+  }).join('');
+
+  const dicomRows = prediction.dicom_metadata
+    ? `<p><strong>Anonymized DICOM:</strong> Modality=${escapeHtml(prediction.dicom_metadata.modality || 'N/A')}, View=${escapeHtml(prediction.dicom_metadata.view_position || 'N/A')}, Age=${escapeHtml(prediction.dicom_metadata.patient_age_raw || 'Unknown')}, Sex=${escapeHtml(prediction.dicom_metadata.patient_sex || 'N/A')} (PHI Stripped)</p>`
+    : '';
+
+  const html = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>PneumoScan AI Clinical Triage Summary - ${escapeHtml(filename)}</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 28px; color: #0f172a; line-height: 1.45; }
+  .banner { border: 1.5px solid #dc2626; background: #fef2f2; color: #991b1b; padding: 10px 14px; font-weight: 700; margin-bottom: 18px; border-radius: 6px; }
+  h1 { font-size: 20px; margin: 0 0 6px 0; }
+  .meta { color: #475569; font-size: 13px; margin-bottom: 16px; }
+  .grid { display: flex; gap: 20px; margin-bottom: 18px; }
+  .card { flex: 1; border: 1px solid #cbd5e1; border-radius: 6px; padding: 12px 14px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 6px; }
+  td, th { border-bottom: 1px solid #e2e8f0; padding: 5px 8px; text-align: left; }
+  .images { display: flex; gap: 14px; margin: 16px 0; }
+  .images img { width: 220px; height: 220px; object-fit: contain; border: 1px solid #cbd5e1; border-radius: 4px; }
+  .footer { margin-top: 22px; font-size: 12px; color: #334155; border-top: 1px solid #cbd5e1; padding-top: 10px; font-weight: 600; }
+</style>
+</head>
+<body>
+  <div class="banner">CLINICAL SCREENING SUMMARY — Model output, requires radiologist review.</div>
+  <h1>PneumoScan AI Chest Radiograph Triage Report</h1>
+  <div class="meta">Scan: <strong>${escapeHtml(filename)}</strong> &bull; Scan ID: ${escapeHtml(prediction.scan_id || 'N/A')} &bull; Generated: ${new Date().toISOString()}</div>
+  <div class="grid">
+    <div class="card">
+      <div><strong>Model &amp; Runtime:</strong> ${escapeHtml(prediction.display_name || prediction.model_id)} (${escapeHtml(prediction.runtime_used || 'pytorch_fp32')}, ${prediction.inference_latency_ms ?? 'N/A'} ms)</div>
+      <div><strong>Cohort Routing:</strong> ${escapeHtml(prediction.cohort_used)} (${escapeHtml(prediction.cohort_routing_source)})</div>
+      <div><strong>Triage Tier:</strong> ${escapeHtml(getTierChipLabel(prediction.tier))} (${escapeHtml(prediction.predicted_label)})</div>
+      <div><strong>Calibrated Score:</strong> ${calProb}% &plusmn; ${(prediction.uncertainty_std * 100).toFixed(2)}% (95% CI [${(prediction.ci_95_approx[0] * 100).toFixed(1)}%, ${(prediction.ci_95_approx[1] * 100).toFixed(1)}%])</div>
+      <div><strong>Raw Probability (T=1.0):</strong> ${rawProb}% (Temperature T=${(prediction.temperature_applied ?? 1.0).toFixed(4)})</div>
+      <div><strong>Confidence Tier:</strong> ${escapeHtml(prediction.confidence_tier)}</div>
+      ${dicomRows}
+    </div>
+    <div class="card">
+      <strong>6-Zone Grad-CAM++ Localization (Peak: ${escapeHtml(prediction.dominant_zone)})</strong>
+      <table>${zoneRows}</table>
+    </div>
+  </div>
+  <div class="card">
+    <strong>Structured Preliminary Screening Note:</strong>
+    <p>${escapeHtml(prediction.screening_note || prediction.recommendation)}</p>
+  </div>
+  <div class="images">
+    <div><div style="font-size:12px;font-weight:600;margin-bottom:4px;">Preprocessed Input</div><img src="data:image/png;base64,${prediction.original_image_base64}" /></div>
+    <div><div style="font-size:12px;font-weight:600;margin-bottom:4px;">Grad-CAM++ Overlay</div><img src="data:image/png;base64,${prediction.overlay_image_base64}" /></div>
+  </div>
+  <div class="footer">Model output, requires radiologist review. Screening aid only; does not confirm or exclude pathology.</div>
+</body>
+</html>`;
+
+  const w = window.open('', '_blank', 'width=900,height=780');
+  if (w) {
+    w.document.open();
+    w.document.write(html);
+    w.document.close();
+    w.focus();
+    setTimeout(() => w.print(), 250);
+  } else {
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `clinical_triage_summary_${filename}.html`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+};
+
+const DiagnosticResultPanel: React.FC<DiagnosticPanelProps> = ({
+  prediction,
+  filename = 'uploaded_scan',
+  titlePrefix,
+  feedbackSummary,
+  onFeedbackRecorded,
+}) => {
+  const [notes, setNotes] = useState<string>('');
+  const [submittingFeedback, setSubmittingFeedback] = useState<boolean>(false);
+  const [feedbackStatus, setFeedbackStatus] = useState<{ ok: boolean; msg: string } | null>(null);
+
+  useEffect(() => {
+    setFeedbackStatus(null);
+    setNotes('');
+  }, [prediction.scan_id, filename]);
+
+  const handleSubmitVerdict = async (
+    verdict: 'confirmed_ai' | 'false_positive' | 'false_negative' | 'uncertain_escalated',
+    correctedLabel: string,
+  ) => {
+    setSubmittingFeedback(true);
+    setFeedbackStatus(null);
+    try {
+      const res = await fetch('/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          scan_id: prediction.scan_id,
+          filename,
+          model_id: prediction.model_id,
+          cohort: prediction.cohort_used,
+          predicted_label: prediction.predicted_label,
+          probability: prediction.calibrated_probability ?? prediction.probability_mean,
+          confidence_tier: prediction.confidence_tier,
+          dominant_zone: prediction.dominant_zone,
+          clinician_verdict: verdict,
+          corrected_label: correctedLabel,
+          radiologist_notes: notes,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.detail || `Feedback failed (${res.status})`);
+      setFeedbackStatus({ ok: true, msg: `Logged '${verdict}' to clinical audit database.` });
+      if (json.summary && onFeedbackRecorded) {
+        onFeedbackRecorded(json.summary);
+      }
+    } catch (err: any) {
+      setFeedbackStatus({ ok: false, msg: err?.message || 'Unable to log feedback' });
+    } finally {
+      setSubmittingFeedback(false);
+    }
+  };
+
   const confStyle = getConfidenceChipStyle(prediction.confidence_tier || 'Moderate Confidence');
   const zones = prediction.zone_activations || {};
+  const barCutoffLow = prediction.calibrated_t_low ?? prediction.t_low;
+  const barCutoffHigh = prediction.calibrated_t_high ?? prediction.t_high;
+  const calProb = prediction.calibrated_probability ?? prediction.probability_mean;
+  const rawProb = prediction.raw_probability ?? prediction.probability_mean;
+  const tempApplied = prediction.temperature_applied;
 
   return (
     <Card sx={{ p: 3, border: '1px solid', borderColor: 'divider' }}>
-      {titlePrefix && (
-        <Typography variant="overline" color="text.secondary" sx={{ fontWeight: 700, display: 'block', mb: 1 }}>
-          {titlePrefix}
-        </Typography>
-      )}
+      <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1} sx={{ mb: 1.5 }}>
+        <Box>
+          {titlePrefix && (
+            <Typography variant="overline" color="text.secondary" sx={{ fontWeight: 700, display: 'block' }}>
+              {titlePrefix}
+            </Typography>
+          )}
+        </Box>
+        <Button
+          size="small"
+          variant="outlined"
+          startIcon={<PrintOutlinedIcon />}
+          onClick={() => printClinicalSummary(prediction, filename)}
+          sx={{ textTransform: 'none', fontWeight: 600 }}
+        >
+          Print / Export Clinical Triage Summary
+        </Button>
+      </Stack>
 
       {/* Triage Status + TTA Uncertainty Header */}
       <Stack
@@ -208,11 +390,24 @@ const DiagnosticResultPanel: React.FC<DiagnosticPanelProps> = ({ prediction, tit
                 fontWeight: 600,
               }}
             />
+            {prediction.runtime_used && (
+              <Chip
+                size="small"
+                variant="outlined"
+                label={`${prediction.runtime_used}${prediction.inference_latency_ms !== undefined ? ` • ${prediction.inference_latency_ms} ms` : ''}`}
+                sx={{ fontWeight: 600 }}
+              />
+            )}
           </Stack>
           <Typography variant="caption" sx={{ display: 'block', mt: 0.75, color: 'text.secondary' }}>
             Model: <strong>{prediction.display_name || prediction.model_id}</strong> &bull; Cohort:{' '}
             <strong>{prediction.cohort_used}</strong> ({prediction.cohort_routing_source}) &bull;{' '}
             {prediction.operating_band_display}
+          </Typography>
+          <Typography variant="caption" sx={{ display: 'block', color: 'text.secondary' }}>
+            Calibrated Risk: <strong>{(calProb * 100).toFixed(1)}%</strong>
+            {tempApplied !== undefined ? ` (T=${tempApplied.toFixed(4)})` : ''} &bull; Raw Model Score:{' '}
+            <strong>{(rawProb * 100).toFixed(1)}%</strong>
           </Typography>
         </Box>
 
@@ -297,8 +492,8 @@ const DiagnosticResultPanel: React.FC<DiagnosticPanelProps> = ({ prediction, tit
           </Typography>
           <Typography variant="caption" sx={{ fontWeight: 700, color: 'primary.main' }}>
             {prediction.is_single_cutoff
-              ? `Operating Cutoff: ${(prediction.t_high * 100).toFixed(1)}%`
-              : `Band: T_low ${(prediction.t_low * 100).toFixed(1)}% – T_high ${(prediction.t_high * 100).toFixed(1)}%`}
+              ? `Calibrated Cutoff: ${(barCutoffHigh * 100).toFixed(1)}%`
+              : `Calibrated Band: T_low ${(barCutoffLow * 100).toFixed(1)}% – T_high ${(barCutoffHigh * 100).toFixed(1)}%`}
           </Typography>
           <Typography variant="caption" color="text.secondary">
             1.0 (Pneumonia)
@@ -320,11 +515,11 @@ const DiagnosticResultPanel: React.FC<DiagnosticPanelProps> = ({ prediction, tit
           />
           {!prediction.is_single_cutoff && (
             <Box
-              title={`T_low = ${prediction.t_low.toFixed(4)}`}
+              title={`Calibrated T_low = ${barCutoffLow.toFixed(4)}`}
               sx={{
                 position: 'absolute',
                 top: -3,
-                left: `${prediction.t_low * 100}%`,
+                left: `${barCutoffLow * 100}%`,
                 width: 2,
                 height: 18,
                 backgroundColor: '#64748B',
@@ -333,11 +528,11 @@ const DiagnosticResultPanel: React.FC<DiagnosticPanelProps> = ({ prediction, tit
             />
           )}
           <Box
-            title={`T_high = ${prediction.t_high.toFixed(4)}`}
+            title={`Calibrated T_high = ${barCutoffHigh.toFixed(4)}`}
             sx={{
               position: 'absolute',
               top: -4,
-              left: `${prediction.t_high * 100}%`,
+              left: `${barCutoffHigh * 100}%`,
               width: 3,
               height: 20,
               backgroundColor: '#0F172A',
@@ -452,6 +647,87 @@ const DiagnosticResultPanel: React.FC<DiagnosticPanelProps> = ({ prediction, tit
         overlayBase64={prediction.overlay_image_base64}
         heatmapBase64={prediction.heatmap_base64}
       />
+
+      {/* Clinician-in-the-Loop Audit Feedback Panel */}
+      <Divider sx={{ my: 3 }} />
+      <Paper
+        elevation={0}
+        sx={{
+          p: 2,
+          borderRadius: 2,
+          border: '1px solid',
+          borderColor: 'divider',
+          backgroundColor: (t) =>
+            t.palette.mode === 'light' ? 'rgba(15, 23, 42, 0.02)' : 'rgba(255, 255, 255, 0.02)',
+        }}
+      >
+        <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ xs: 'flex-start', sm: 'center' }} sx={{ mb: 1.5 }} gap={1}>
+          <Box>
+            <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+              Radiologist Review &amp; Audit Feedback
+            </Typography>
+            <Typography variant="caption" color="text.secondary">
+              Log final clinical over-read into local audit telemetry (Model output, requires radiologist review).
+            </Typography>
+          </Box>
+          {feedbackSummary && (
+            <Chip
+              size="small"
+              variant="outlined"
+              label={`Audit Log: ${feedbackSummary.total_reviewed} reviewed${feedbackSummary.agreement_rate_pct !== null ? ` • ${feedbackSummary.agreement_rate_pct}% agreement` : ''}`}
+              sx={{ fontWeight: 600 }}
+            />
+          )}
+        </Stack>
+
+        <TextField
+          fullWidth
+          size="small"
+          label="Optional Radiologist Notes (e.g., pleural effusion mimic, RLL opacity)"
+          value={notes}
+          onChange={(e) => setNotes(e.target.value)}
+          sx={{ mb: 1.5 }}
+        />
+
+        <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+          <Button
+            size="small"
+            variant="outlined"
+            color="success"
+            disabled={submittingFeedback}
+            onClick={() => handleSubmitVerdict('confirmed_ai', prediction.predicted_label)}
+            sx={{ textTransform: 'none', fontWeight: 600 }}
+          >
+            Confirm AI Assessment
+          </Button>
+          <Button
+            size="small"
+            variant="outlined"
+            color="warning"
+            disabled={submittingFeedback}
+            onClick={() => handleSubmitVerdict('false_positive', 'NORMAL')}
+            sx={{ textTransform: 'none', fontWeight: 600 }}
+          >
+            Flag False Positive
+          </Button>
+          <Button
+            size="small"
+            variant="outlined"
+            color="error"
+            disabled={submittingFeedback}
+            onClick={() => handleSubmitVerdict('false_negative', 'PNEUMONIA')}
+            sx={{ textTransform: 'none', fontWeight: 600 }}
+          >
+            Flag False Negative
+          </Button>
+        </Stack>
+
+        {feedbackStatus && (
+          <Alert severity={feedbackStatus.ok ? 'success' : 'error'} sx={{ mt: 1.5 }}>
+            {feedbackStatus.msg}
+          </Alert>
+        )}
+      </Paper>
     </Card>
   );
 };
@@ -461,7 +737,9 @@ export const AnalyzePage: React.FC = () => {
   const [models, setModels] = useState<RegisteredModel[]>([]);
   const [selectedModelId, setSelectedModelId] = useState<string>('densenet_unified');
   const [cohort, setCohort] = useState<'auto' | 'adult' | 'pediatric'>('auto');
+  const [runtime, setRuntime] = useState<'pytorch' | 'onnx'>('pytorch');
   const [enableTta, setEnableTta] = useState<boolean>(true);
+  const [feedbackSummary, setFeedbackSummary] = useState<FeedbackSummary | null>(null);
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(false);
@@ -499,13 +777,26 @@ export const AnalyzePage: React.FC = () => {
         }
       })
       .catch(() => {});
+
+    fetch('/feedback/summary')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && typeof data.total_reviewed === 'number') {
+          setFeedbackSummary(data);
+        }
+      })
+      .catch(() => {});
   }, []);
+
+  const selectedModelMeta = models.find((m) => m.model_id === selectedModelId);
+  const onnxSupportedForModel = selectedModelMeta ? Boolean(selectedModelMeta.onnx_available) : selectedModelId === 'densenet_unified';
 
   const runPrediction = async (
     fileToUpload: File,
     modelIdOverride = selectedModelId,
     cohortOverride = cohort,
     ttaOverride = enableTta,
+    runtimeOverride = runtime,
   ) => {
     setIsLoading(true);
     setErrorMsg(null);
@@ -516,6 +807,7 @@ export const AnalyzePage: React.FC = () => {
       model_id: modelIdOverride,
       cohort: cohortOverride,
       enable_tta: String(ttaOverride),
+      runtime: runtimeOverride,
     });
 
     try {
@@ -568,22 +860,34 @@ export const AnalyzePage: React.FC = () => {
 
   const handleModelChange = (newModelId: string) => {
     setSelectedModelId(newModelId);
+    const meta = models.find((m) => m.model_id === newModelId);
+    const nextRuntime: 'pytorch' | 'onnx' = meta && !meta.onnx_available && runtime === 'onnx' ? 'pytorch' : runtime;
+    if (nextRuntime !== runtime) {
+      setRuntime(nextRuntime);
+    }
     if (mode === 'single' && selectedFile) {
-      runPrediction(selectedFile, newModelId, cohort, enableTta);
+      runPrediction(selectedFile, newModelId, cohort, enableTta, nextRuntime);
     }
   };
 
   const handleCohortChange = (newCohort: 'auto' | 'adult' | 'pediatric') => {
     setCohort(newCohort);
     if (mode === 'single' && selectedFile) {
-      runPrediction(selectedFile, selectedModelId, newCohort, enableTta);
+      runPrediction(selectedFile, selectedModelId, newCohort, enableTta, runtime);
+    }
+  };
+
+  const handleRuntimeChange = (newRuntime: 'pytorch' | 'onnx') => {
+    setRuntime(newRuntime);
+    if (mode === 'single' && selectedFile) {
+      runPrediction(selectedFile, selectedModelId, cohort, enableTta, newRuntime);
     }
   };
 
   const handleTtaToggle = (checked: boolean) => {
     setEnableTta(checked);
     if (mode === 'single' && selectedFile) {
-      runPrediction(selectedFile, selectedModelId, cohort, checked);
+      runPrediction(selectedFile, selectedModelId, cohort, checked, runtime);
     }
   };
 
@@ -611,6 +915,7 @@ export const AnalyzePage: React.FC = () => {
       model_id: selectedModelId,
       cohort,
       enable_tta: String(enableTta),
+      runtime,
     });
 
     try {
@@ -676,6 +981,21 @@ export const AnalyzePage: React.FC = () => {
                 <MenuItem value="auto">Auto (DICOM Age / Unified)</MenuItem>
                 <MenuItem value="adult">Adult (&ge; 18y)</MenuItem>
                 <MenuItem value="pediatric">Pediatric (&lt; 18y)</MenuItem>
+              </Select>
+            </FormControl>
+
+            <FormControl size="small" sx={{ minWidth: 205 }}>
+              <InputLabel id="runtime-select-label">CPU Runtime</InputLabel>
+              <Select
+                labelId="runtime-select-label"
+                value={runtime}
+                label="CPU Runtime"
+                onChange={(e) => handleRuntimeChange(e.target.value as 'pytorch' | 'onnx')}
+              >
+                <MenuItem value="pytorch">PyTorch FP32</MenuItem>
+                <MenuItem value="onnx" disabled={!onnxSupportedForModel}>
+                  ONNX FP32 Accelerated{!onnxSupportedForModel ? ' (N/A for backbone)' : ''}
+                </MenuItem>
               </Select>
             </FormControl>
 
@@ -838,7 +1158,12 @@ export const AnalyzePage: React.FC = () => {
           {/* Right Column: Interactive Visualizer & V2 Diagnostics */}
           <Grid item xs={12} md={8}>
             {prediction ? (
-              <DiagnosticResultPanel prediction={prediction} />
+              <DiagnosticResultPanel
+                prediction={prediction}
+                filename={selectedFile?.name || selectedDemo || 'uploaded_scan'}
+                feedbackSummary={feedbackSummary}
+                onFeedbackRecorded={setFeedbackSummary}
+              />
             ) : (
               <Card
                 sx={{
@@ -987,7 +1312,10 @@ export const AnalyzePage: React.FC = () => {
           {selectedBatchItem && (
             <DiagnosticResultPanel
               prediction={selectedBatchItem}
+              filename={selectedBatchItem.filename}
               titlePrefix={`Selected Worklist Priority #${selectedBatchItem.worklist_rank} — ${selectedBatchItem.filename}`}
+              feedbackSummary={feedbackSummary}
+              onFeedbackRecorded={setFeedbackSummary}
             />
           )}
         </Stack>
