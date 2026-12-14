@@ -1,204 +1,231 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  Alert,
-  Box,
-  Card,
-  CircularProgress,
-  Typography,
-  Grid,
-  Paper,
-  Stack,
-} from '@mui/material';
-import ChildCareIcon from '@mui/icons-material/ChildCare';
-import CropFreeIcon from '@mui/icons-material/CropFree';
-import TuneIcon from '@mui/icons-material/Tune';
-import MedicalServicesIcon from '@mui/icons-material/MedicalServices';
-import { DisclaimerBanner } from '../components/DisclaimerBanner';
+  CheckCircle2,
+  Database,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  Sliders,
+} from 'lucide-react';
+import { FeedbackSummary } from '../types/api';
 
 const fmtNum = (val: number | null | undefined, digits = 4): string =>
   typeof val === 'number' && !Number.isNaN(val) ? val.toFixed(digits) : 'N/A';
 
-const fmtPct = (val: number | null | undefined, digits = 0): string =>
+const fmtPct = (val: number | null | undefined, digits = 1): string =>
   typeof val === 'number' && !Number.isNaN(val) ? `${(val * 100).toFixed(digits)}%` : 'N/A';
 
 export const LimitationsPage: React.FC = () => {
-  const [metricsData, setMetricsData] = useState<any>(null);
-  const [isLoading, setIsLoading] = useState<boolean>(true);
-  const [fetchError, setFetchError] = useState<string | null>(null);
+  const [metrics, setMetrics] = useState<any>(null);
+  const [audit, setAudit] = useState<FeedbackSummary | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
+
+  const loadData = async (isRefresh = false) => {
+    if (isRefresh) setRefreshing(true);
+    try {
+      const [mRes, fRes] = await Promise.all([fetch('/metrics'), fetch('/feedback/summary')]);
+      if (mRes.ok) {
+        setMetrics(await mRes.json());
+      }
+      if (fRes.ok) {
+        setAudit(await fRes.json());
+      }
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  };
 
   useEffect(() => {
-    fetch('/metrics')
-      .then((res) => {
-        if (!res.ok) {
-          throw new Error(`Backend returned status ${res.status}`);
-        }
-        return res.json();
-      })
-      .then((data) => {
-        setMetricsData(data);
-        setIsLoading(false);
-      })
-      .catch((err) => {
-        setFetchError(err?.message || 'Unable to load verified metrics from backend');
-        setIsLoading(false);
-      });
+    loadData(false);
   }, []);
 
-  if (isLoading) {
+  if (loading) {
     return (
-      <Box sx={{ display: 'flex', justifyContent: 'center', p: 8 }}>
-        <CircularProgress />
-      </Box>
+      <div className="panel" style={{ padding: 48, textAlign: 'center' }}>
+        <div className="skeleton-pulse" style={{ fontSize: '0.9rem', color: 'var(--text-secondary)' }}>
+          Loading governance profile &amp; clinical audit telemetry...
+        </div>
+      </div>
     );
   }
 
-  const tm = metricsData?.test_metrics;
-  const thresholds = metricsData?.thresholds;
-  const statsBaseline = metricsData?.shortcut_stats_baseline;
-  const auditModels = metricsData?.shortcut_audit?.models;
+  const v2Comps = Array.isArray(metrics?.v2_domain_shift?.comparisons) ? metrics.v2_domain_shift.comparisons : [];
+  const adultSlice = v2Comps.find((x: any) => String(x.test_cohort).includes('Adult Test') && String(x.model).includes('Unified'));
+  const pedSlice = v2Comps.find((x: any) => String(x.test_cohort).includes('Pediatric Test') && String(x.model).includes('Unified'));
 
-  const operatingCutoff = thresholds?.t_high ?? tm?.operating_threshold;
-  const bandEmpty = thresholds?.band_empty ?? tm?.triage_distribution?.band_empty;
-  const targetRecall = thresholds?.target_recall;
-  const targetSpec = thresholds?.target_specificity;
+  const v3Cal = metrics?.v3_calibration_fairness;
+  const v3Nih = metrics?.v3_nih_confounders;
+  const v3Onnx = metrics?.v3_onnx_benchmark;
+  const statsBase = metrics?.shortcut_stats_baseline;
 
-  const borderLrAuc = statsBaseline?.outer_10pct_border_ring_baseline?.test_roc_auc;
-  const wholeLrAuc = statsBaseline?.whole_image_baseline?.test_roc_auc;
-  const dnBorderAuc = auditModels?.densenet_border_only?.test_roc_auc;
-  const dnCenterAuc = auditModels?.densenet_center_only?.test_roc_auc;
-  const dnFullAuc = auditModels?.densenet_full?.test_roc_auc;
+  const age60Plus = v3Cal?.subgroup_fairness_adult_test?.age_bracket_parity?.['60+'];
+  const consolidation = v3Nih?.confounder_pathology_breakdown_excluding_pneumonia?.pathologies?.find(
+    (p: any) => p.label === 'Consolidation',
+  );
+  const edema = v3Nih?.confounder_pathology_breakdown_excluding_pneumonia?.pathologies?.find(
+    (p: any) => p.label === 'Edema',
+  );
+  const int8Dense = v3Onnx?.by_model?.densenet_unified?.onnx_int8;
 
   return (
-    <Box sx={{ maxWidth: 1280, mx: 'auto', p: { xs: 2, md: 3 } }}>
-      <DisclaimerBanner />
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {/* Live Clinician-in-the-Loop Audit Telemetry */}
+      <div className="panel">
+        <div className="panel-header">
+          <div className="panel-title">
+            <Database size={15} strokeWidth={1.75} />
+            <span>Clinician Audit Telemetry (SQLite Audit Log)</span>
+          </div>
+          <button
+            type="button"
+            className="btn"
+            style={{ padding: '5px 10px', fontSize: '0.74rem' }}
+            onClick={() => loadData(true)}
+            disabled={refreshing}
+          >
+            <RefreshCw size={13} strokeWidth={1.75} />
+            <span>{refreshing ? 'Refreshing...' : 'Refresh'}</span>
+          </button>
+        </div>
 
-      <Box sx={{ mb: 4 }}>
-        <Typography variant="h4" sx={{ fontWeight: 800, mb: 1 }}>
-          Clinical Limitations &amp; Dataset Scope
-        </Typography>
-        <Typography variant="body1" color="text.secondary">
-          Documenting dataset provenance, demographic boundaries, operating cutoff characteristics, and mandatory clinical
-          guardrails. All referenced metrics load dynamically from <code>GET /metrics</code>.
-        </Typography>
-      </Box>
+        <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div className="kpi-strip">
+            <div style={{ padding: 12, borderRadius: 9, backgroundColor: 'var(--bg-elevated)', border: '1px solid var(--border-subtle)' }}>
+              <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 700, textTransform: 'uppercase' }}>Total Reviewed</div>
+              <div className="mono" style={{ fontSize: '1.45rem', fontWeight: 700, marginTop: 4 }}>{audit?.total_reviewed ?? 0}</div>
+            </div>
+            <div style={{ padding: 12, borderRadius: 9, backgroundColor: 'var(--bg-elevated)', border: '1px solid var(--border-subtle)' }}>
+              <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 700, textTransform: 'uppercase' }}>AI Agreement Rate</div>
+              <div className="mono" style={{ fontSize: '1.45rem', fontWeight: 700, marginTop: 4, color: 'var(--ok)' }}>
+                {audit?.agreement_rate_pct !== null && audit?.agreement_rate_pct !== undefined ? `${audit.agreement_rate_pct}%` : 'N/A'}
+              </div>
+            </div>
+            <div style={{ padding: 12, borderRadius: 9, backgroundColor: 'var(--bg-elevated)', border: '1px solid var(--border-subtle)' }}>
+              <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 700, textTransform: 'uppercase' }}>Confirmed / FP</div>
+              <div className="mono" style={{ fontSize: '1.45rem', fontWeight: 700, marginTop: 4 }}>
+                {audit?.confirmed_ai_count ?? 0} / <span style={{ color: 'var(--warn)' }}>{audit?.false_positive_count ?? 0}</span>
+              </div>
+            </div>
+            <div style={{ padding: 12, borderRadius: 9, backgroundColor: 'var(--bg-elevated)', border: '1px solid var(--border-subtle)' }}>
+              <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 700, textTransform: 'uppercase' }}>Flagged False Neg</div>
+              <div className="mono" style={{ fontSize: '1.45rem', fontWeight: 700, marginTop: 4, color: 'var(--danger)' }}>
+                {audit?.false_negative_count ?? 0}
+              </div>
+            </div>
+          </div>
 
-      {fetchError && (
-        <Alert severity="error" sx={{ mb: 3, borderRadius: 2 }}>
-          <strong>Unable to load verified metrics from backend.</strong> ({fetchError})
-        </Alert>
-      )}
+          {audit?.recent_entries && audit.recent_entries.length > 0 ? (
+            <div className="data-table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Timestamp</th>
+                    <th>Scan</th>
+                    <th>Backbone</th>
+                    <th>Cohort</th>
+                    <th>Prob</th>
+                    <th>Clinician Verdict</th>
+                    <th>Corrected Label</th>
+                    <th>Notes</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {audit.recent_entries.map((row) => (
+                    <tr key={row.id}>
+                      <td className="mono" style={{ fontSize: '0.72rem' }}>{row.created_at.slice(0, 19).replace('T', ' ')}</td>
+                      <td style={{ fontWeight: 600 }}>{row.filename}</td>
+                      <td className="mono">{row.model_id}</td>
+                      <td className="mono">{row.cohort}</td>
+                      <td className="mono">{fmtPct(row.probability, 1)}</td>
+                      <td>
+                        <span className={`chip ${row.clinician_verdict === 'confirmed_ai' ? 'ok' : row.clinician_verdict === 'false_positive' ? 'warn' : 'danger'}`}>
+                          {row.clinician_verdict}
+                        </span>
+                      </td>
+                      <td className="mono">{row.corrected_label}</td>
+                      <td style={{ color: 'var(--text-secondary)' }}>{row.radiologist_notes || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div style={{ padding: '18px 12px', textAlign: 'center', fontSize: '0.8rem', color: 'var(--text-muted)', borderRadius: 8, border: '1px dashed var(--border-subtle)' }}>
+              No clinician sign-off records logged yet. Sign off any study inside Diagnostic Console to populate live telemetry.
+            </div>
+          )}
+        </div>
+      </div>
 
-      <Grid container spacing={3}>
-        {/* Limitation 1: Pediatric Cohort */}
-        <Grid item xs={12} md={6}>
-          <Card sx={{ height: '100%', p: 3, borderLeft: '4px solid #1976D2' }}>
-            <Stack direction="row" spacing={1.5} alignItems="center" sx={{ mb: 2 }}>
-              <Box sx={{ p: 1, borderRadius: 2, backgroundColor: 'primary.light', color: '#fff' }}>
-                <ChildCareIcon />
-              </Box>
-              <Typography variant="h6" sx={{ fontWeight: 700 }}>
-                1. Pediatric Single-Source Cohort
-              </Typography>
-            </Stack>
-            <Typography variant="body2" color="text.secondary" paragraph>
-              The training and evaluation sets are derived entirely from pediatric patients (ages 1–5 years) at
-              Guangzhou Women and Children&apos;s Medical Center (test split: {tm?.test_samples_count ?? 'N/A'} images across{' '}
-              {tm?.test_unique_patients_count ?? 'N/A'} unique patients). Pediatric chest anatomy, cardiothoracic ratios,
-              and thymic shadows differ markedly from adult anatomy.
-            </Typography>
-            <Alert severity="warning" sx={{ borderRadius: 2 }}>
-              <strong>Domain Boundary:</strong> The model has not been validated on adult chest radiographs,
-              immunocompromised populations, or ICU bedside anteroposterior (AP) portable scans. Out-of-distribution (OOD)
-              performance may degrade.
-            </Alert>
-          </Card>
-        </Grid>
+      {/* 4 Concise Operational Guardrail & Governance Cards */}
+      <div className="split-2">
+        <div className="panel">
+          <div className="panel-header">
+            <div className="panel-title">
+              <ShieldCheck size={14} strokeWidth={1.75} color="var(--accent)" />
+              <span>1. Dual-Cohort Scope &amp; Age Boundaries</span>
+            </div>
+          </div>
+          <div className="panel-body" style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+            Trained on Kermany pediatric radiographs (test AUC <strong className="mono">{fmtNum(pedSlice?.roc_auc, 4)}</strong>, n=
+            <span className="mono">{pedSlice?.samples_count ?? 'N/A'}</span>) and RSNA adult radiographs (test AUC{' '}
+            <strong className="mono">{fmtNum(adultSlice?.roc_auc, 4)}</strong>, n=<span className="mono">{adultSlice?.samples_count ?? 'N/A'}</span>).
+            Audit telemetry indicates lower recall in adults aged 60+ (<strong className="mono">{fmtPct(age60Plus?.recall, 2)}</strong>,
+            AUC <span className="mono">{fmtNum(age60Plus?.roc_auc, 4)}</span>) and score separation across PA vs. AP views, requiring
+            radiologist correlation for elderly and portable studies.
+          </div>
+        </div>
 
-        {/* Limitation 2: Spatial Shortcut Audit & Preprocessing */}
-        <Grid item xs={12} md={6}>
-          <Card sx={{ height: '100%', p: 3, borderLeft: '4px solid #ED6C02' }}>
-            <Stack direction="row" spacing={1.5} alignItems="center" sx={{ mb: 2 }}>
-              <Box sx={{ p: 1, borderRadius: 2, backgroundColor: 'warning.light', color: '#fff' }}>
-                <CropFreeIcon />
-              </Box>
-              <Typography variant="h6" sx={{ fontWeight: 700 }}>
-                2. Dataset Shortcut Audit &amp; Preprocessing
-              </Typography>
-            </Stack>
-            <Typography variant="body2" color="text.secondary" paragraph>
-              A non-deep-learning image-statistics logistic regression baseline achieved Test ROC-AUC of{' '}
-              <strong>{fmtNum(borderLrAuc, 4)}</strong> on the outer 10% border ring alone (and{' '}
-              <strong>{fmtNum(wholeLrAuc, 4)}</strong> on whole-image intensity histograms). In masked DenseNet-121
-              audits, border-only input achieved <strong>{fmtNum(dnBorderAuc, 4)}</strong> AUC, center-only achieved{' '}
-              <strong>{fmtNum(dnCenterAuc, 4)}</strong> AUC, and full-image input achieved{' '}
-              <strong>{fmtNum(dnFullAuc, 4)}</strong> AUC.
-            </Typography>
-            <Paper
-              variant="outlined"
-              sx={{
-                p: 2,
-                borderRadius: 2,
-                backgroundColor: (t) => (t.palette.mode === 'light' ? '#FFFBEB' : '#2D2312'),
-              }}
-            >
-              <Typography variant="caption" sx={{ fontWeight: 600 }}>
-                <strong>Preprocessing &amp; Audit Caution:</strong> A standardized 5% border crop + CLAHE contrast
-                preprocessing pipeline is applied consistently across training, validation, and inference. Because
-                peripheral ring features remain above chance, external multi-center validation is required before
-                clinical deployment.
-              </Typography>
-            </Paper>
-          </Card>
-        </Grid>
+        <div className="panel">
+          <div className="panel-header">
+            <div className="panel-title">
+              <ShieldAlert size={14} strokeWidth={1.75} color="var(--warn)" />
+              <span>2. Confounders &amp; Shortcut Discipline</span>
+            </div>
+          </div>
+          <div className="panel-body" style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+            Standardized 5% border cropping and CLAHE reduce collimator shortcuts, though outer-ring statistical baselines remain
+            above chance (<span className="mono">{fmtNum(statsBase?.outer_10pct_border_ring_baseline?.test_roc_auc, 4)}</span> AUC). On
+            zero-shot external NIH scans (<span className="mono">{v3Nih?.cohort_counts?.adult_kept_ge_18y ?? 'N/A'}</span> adults), non-pneumonia
+            airspace opacities trigger elevated false positives — notably Consolidation (
+            <strong className="mono">{fmtNum(consolidation?.positive_triage_pct, 2)}%</strong>) and Edema (
+            <strong className="mono">{fmtNum(edema?.positive_triage_pct, 2)}%</strong>).
+          </div>
+        </div>
 
-        {/* Limitation 3: Operating Cutoff */}
-        <Grid item xs={12} md={6}>
-          <Card sx={{ height: '100%', p: 3, borderLeft: '4px solid #2E7D32' }}>
-            <Stack direction="row" spacing={1.5} alignItems="center" sx={{ mb: 2 }}>
-              <Box sx={{ p: 1, borderRadius: 2, backgroundColor: 'success.light', color: '#fff' }}>
-                <TuneIcon />
-              </Box>
-              <Typography variant="h6" sx={{ fontWeight: 700 }}>
-                3. Single Operating Cutoff (Band Not Needed)
-              </Typography>
-            </Stack>
-            <Typography variant="body2" color="text.secondary" paragraph>
-              Validation tuning determined that a single operating threshold (
-              <strong>{fmtNum(operatingCutoff, 4)}</strong>) simultaneously satisfies the target sensitivity (
-              &ge;{fmtPct(targetRecall, 0)}) and specificity (&ge;{fmtPct(targetSpec, 0)}). Consequently, the
-              dual-threshold triage band is empty (<code>band_empty: {String(bandEmpty ?? 'N/A')}</code>) and
-              indeterminate referrals are not generated.
-            </Typography>
-            <Typography variant="body2" color="text.secondary">
-              While simplifying triage into elevated vs. low probability tiers, subtle borderline cases near the
-              calibrated operating cutoff depend on routine secondary radiologist review.
-            </Typography>
-          </Card>
-        </Grid>
+        <div className="panel">
+          <div className="panel-header">
+            <div className="panel-title">
+              <Sliders size={14} strokeWidth={1.75} color="var(--ok)" />
+              <span>3. Calibrated Cutoffs &amp; Quantization Policy</span>
+            </div>
+          </div>
+          <div className="panel-body" style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+            L-BFGS temperature scaling (<span className="mono">T_adult={fmtNum(v3Cal?.temperatures_fitted_on_val?.adult, 4)}</span>,{' '}
+            <span className="mono">T_ped={fmtNum(v3Cal?.temperatures_fitted_on_val?.pediatric, 4)}</span>) reduces 15-bin Combined Test ECE to{' '}
+            <strong className="mono">{fmtNum(v3Cal?.calibration_evaluation_test?.combined_test_cohort_temp?.after_calibration?.ece, 4)}</strong>.
+            Serving restricts execution to lossless PyTorch FP32 or ONNX FP32; uncalibrated dynamic INT8 is disabled due to
+            observed AUC degradation (<strong className="mono">{fmtNum(int8Dense?.test_auc_combined, 4)}</strong>, max drift{' '}
+            <span className="mono">{fmtNum(int8Dense?.max_abs_prob_drift, 4)}</span>).
+          </div>
+        </div>
 
-        {/* Limitation 4: Radiologist in the Loop */}
-        <Grid item xs={12} md={6}>
-          <Card sx={{ height: '100%', p: 3, borderLeft: '4px solid #D32F2F' }}>
-            <Stack direction="row" spacing={1.5} alignItems="center" sx={{ mb: 2 }}>
-              <Box sx={{ p: 1, borderRadius: 2, backgroundColor: 'error.light', color: '#fff' }}>
-                <MedicalServicesIcon />
-              </Box>
-              <Typography variant="h6" sx={{ fontWeight: 700 }}>
-                4. Mandatory Radiologist Review
-              </Typography>
-            </Stack>
-            <Typography variant="body2" color="text.secondary" paragraph>
-              <strong>Model output, requires radiologist review.</strong> PneumoScan AI is engineered strictly as an
-              investigational prioritization aid. Saliency maps (Grad-CAM++) highlight mathematical gradient
-              associations and must not be interpreted as anatomical segmentation or bacteriological proof.
-            </Typography>
-            <Alert severity="error" sx={{ borderRadius: 2 }}>
-              <strong>Clinical Guardrail:</strong> Never make unilateral therapeutic decisions, antibiotic prescriptions,
-              or hospital admissions based solely on PneumoScan output.
-            </Alert>
-          </Card>
-        </Grid>
-      </Grid>
-    </Box>
+        <div className="panel">
+          <div className="panel-header">
+            <div className="panel-title">
+              <CheckCircle2 size={14} strokeWidth={1.75} color="var(--danger)" />
+              <span>4. Mandatory Clinical Sign-Off Guardrail</span>
+            </div>
+          </div>
+          <div className="panel-body" style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+            <strong>Model output, requires radiologist review.</strong> DICOM ingestion strips all PHI identifiers via a strict
+            non-identifying metadata allowlist (<span className="mono">PatientAge, PatientSex, ViewPosition, Modality</span>). Saliency maps and
+            risk tiers are prioritization aids only and must never be used autonomously for antimicrobial therapy or discharge decisions.
+          </div>
+        </div>
+      </div>
+    </div>
   );
 };

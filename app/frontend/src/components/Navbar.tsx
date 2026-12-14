@@ -1,21 +1,12 @@
 import React from 'react';
 import {
-  AppBar,
-  Toolbar,
-  Typography,
-  Box,
-  Tabs,
-  Tab,
-  IconButton,
-  Chip,
-  useTheme,
-} from '@mui/material';
-import Brightness4Icon from '@mui/icons-material/Brightness4';
-import Brightness7Icon from '@mui/icons-material/Brightness7';
-import MonitorHeartIcon from '@mui/icons-material/MonitorHeart';
-import AnalyticsIcon from '@mui/icons-material/Analytics';
-import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
-import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
+  Activity,
+  BarChart3,
+  Moon,
+  ShieldCheck,
+  Stethoscope,
+  Sun,
+} from 'lucide-react';
 
 interface NavbarProps {
   currentTab: number;
@@ -23,6 +14,7 @@ interface NavbarProps {
   mode: 'light' | 'dark';
   onToggleTheme: () => void;
   backendOnline: boolean;
+  activeModel?: string;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -31,87 +23,90 @@ export const Navbar: React.FC<NavbarProps> = ({
   mode,
   onToggleTheme,
   backendOnline,
+  activeModel,
 }) => {
-  const theme = useTheme();
-
   return (
-    <AppBar
-      position="sticky"
-      elevation={0}
-      sx={{
-        backgroundColor: theme.palette.background.paper,
-        borderBottom: `1px solid ${theme.palette.divider}`,
-        color: theme.palette.text.primary,
-      }}
-    >
-      <Toolbar sx={{ justifyContent: 'space-between', px: { xs: 2, md: 4 } }}>
-        {/* Brand Logo & Title */}
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-          <Box
-            sx={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              width: 40,
-              height: 40,
-              borderRadius: 2.5,
-              backgroundColor: theme.palette.primary.main,
-              color: '#fff',
-            }}
+    <header className="topbar">
+      {/* Brand */}
+      <div className="brand-cluster">
+        <div className="brand-mark" aria-hidden="true">
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
           >
-            <MonitorHeartIcon />
-          </Box>
-          <Box>
-            <Typography variant="h6" sx={{ fontWeight: 800, lineHeight: 1.1 }}>
-              PneumoScan <span style={{ color: theme.palette.primary.main }}>AI</span>
-            </Typography>
-            <Typography variant="caption" sx={{ color: theme.palette.text.secondary }}>
-              Dual-Cohort Chest Radiograph Decision Support
-            </Typography>
-          </Box>
-        </Box>
+            <rect x="3" y="3" width="18" height="18" rx="4" />
+            <path d="M8 8v8M16 8v8M12 6v12" />
+          </svg>
+        </div>
+        <div>
+          <div className="brand-title">
+            PneumoScan <span style={{ color: 'var(--accent)' }}>AI</span>
+          </div>
+          <div className="brand-sub">
+            <span>Chest Triage Workstation</span>
+            <span className="mono" style={{ fontSize: '0.68rem', color: 'var(--text-secondary)' }}>
+              v3.0
+            </span>
+          </div>
+        </div>
+      </div>
 
-        {/* Navigation Tabs */}
-        <Tabs
-          value={currentTab}
-          onChange={(_, val) => onTabChange(val)}
-          textColor="primary"
-          indicatorColor="primary"
-          sx={{
-            minHeight: 48,
-            '& .MuiTab-root': {
-              minHeight: 48,
-              fontSize: '0.9rem',
-              fontWeight: 600,
-              textTransform: 'none',
-              px: 2.5,
-            },
-          }}
+      {/* Primary Workspace Switcher */}
+      <nav className="segmented" aria-label="Primary workspaces">
+        <button
+          type="button"
+          className={`seg-btn ${currentTab === 0 ? 'active' : ''}`}
+          onClick={() => onTabChange(0)}
         >
-          <Tab icon={<MonitorHeartIcon fontSize="small" />} iconPosition="start" label="Analyze" />
-          <Tab icon={<AnalyticsIcon fontSize="small" />} iconPosition="start" label="Performance" />
-          <Tab icon={<InfoOutlinedIcon fontSize="small" />} iconPosition="start" label="Limitations" />
-        </Tabs>
+          <Stethoscope size={15} strokeWidth={1.75} />
+          <span>Diagnostic Console</span>
+        </button>
+        <button
+          type="button"
+          className={`seg-btn ${currentTab === 1 ? 'active' : ''}`}
+          onClick={() => onTabChange(1)}
+        >
+          <BarChart3 size={15} strokeWidth={1.75} />
+          <span>Clinical Benchmarks</span>
+        </button>
+        <button
+          type="button"
+          className={`seg-btn ${currentTab === 2 ? 'active' : ''}`}
+          onClick={() => onTabChange(2)}
+        >
+          <ShieldCheck size={15} strokeWidth={1.75} />
+          <span>Governance &amp; Audit</span>
+        </button>
+      </nav>
 
-        {/* System Status & Theme Toggle */}
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-          <Chip
-            size="small"
-            icon={<CheckCircleOutlineIcon style={{ color: backendOnline ? '#2E7D32' : '#D32F2F' }} />}
-            label={backendOnline ? 'Engine Online' : 'Connecting...'}
-            sx={{
-              backgroundColor: backendOnline
-                ? mode === 'light' ? '#E8F5E9' : 'rgba(46, 125, 50, 0.2)'
-                : mode === 'light' ? '#FFEBEE' : 'rgba(211, 47, 47, 0.2)',
-              color: backendOnline ? '#2E7D32' : '#D32F2F',
-              fontWeight: 600,
-            }}
-          />
-          <IconButton onClick={onToggleTheme} color="inherit" size="small">
-            {mode === 'dark' ? <Brightness7Icon /> : <Brightness4Icon />}
-          </IconButton>
-        </Box>
-      </Toolbar>
-    </AppBar>
+      {/* Right Telemetry & Safety Strip */}
+      <div className="topbar-right">
+        <div className="safety-pill" title="Mandatory clinical guardrail">
+          <Activity size={13} strokeWidth={2} />
+          <span>Model output, requires radiologist review</span>
+        </div>
+
+        <div className="status-pill" title={activeModel ? `Default backbone: ${activeModel}` : 'Inference API status'}>
+          <span className={`status-dot ${backendOnline ? 'online' : 'offline'}`} />
+          <span>{backendOnline ? 'API Ready' : 'Connecting'}</span>
+        </div>
+
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={onToggleTheme}
+          title={mode === 'dark' ? 'Switch to Daylight Mode' : 'Switch to PACS Dark Room Mode'}
+          aria-label="Toggle color theme"
+        >
+          {mode === 'dark' ? <Sun size={15} strokeWidth={1.75} /> : <Moon size={15} strokeWidth={1.75} />}
+        </button>
+      </div>
+    </header>
   );
 };
