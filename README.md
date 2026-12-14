@@ -110,23 +110,28 @@ streamlit run app/app.py
 ```
 Starts at `http://localhost:8501`.
 
-#### Option B: Modern React + Material Design 3 Frontend & FastAPI Backend
+#### Option B: PACS Radiology Workstation Frontend & FastAPI Backend
 ```powershell
 # Terminal 1 - FastAPI Backend:
 .venv\Scripts\uvicorn.exe app.backend.main:app --host 127.0.0.1 --port 8000
 
-# Terminal 2 - React Frontend:
+# Terminal 2 - React PACS Workstation Frontend:
 cd app/frontend
 npm run preview
 # (Or npm run dev for development)
 ```
-Starts at `http://localhost:5173`, featuring interactive Grad-CAM++ opacity/split sliders, real-time probability meters, dynamic performance metrics, and cohort sample selectors.
+Starts at `http://localhost:5173`, providing a dark-PACS / Daylight radiology workstation with `Split` / `Compare` / `Overlay` / `Heatmap` / `Raw` Grad-CAM++ inspection views, PACS `W/L` and invert windowing, `.dcm` VOI LUT ingestion (PHI stripped), age-cohort routing, 5-pass TTA uncertainty, 6-zone lung localization, `Batch` worklist triage, SQLite clinician sign-off (`POST /feedback`), printable triage summaries (`Model output, requires radiologist review`), and live calibration/fairness/ONNX benchmark views backed strictly by `GET /metrics`.
 
-#### Option C: Production Docker Deployment
+![PneumoScan AI v3.0 PACS Radiology Workstation](results/v3/ui_pacs_workstation_v3.png)
+
+#### Option C: Production Docker & Weight Mounting Notes
 ```bash
 docker compose up --build
 ```
-Builds the minimal CPU-optimized container and serves both the REST API (port 8000) and static frontend (port 5173).
+Builds the CPU container and serves the FastAPI backend (`8000`) and Vite frontend (`5173`).
+
+> [!IMPORTANT]
+> **Deployment Weight Mounting:** Binary model weights (`models/best_*.pth`, `models/v2/densenet_unified.pth`, and exported ONNX graphs `models/v3/*.onnx`) as well as raw datasets and `data/clinical_audit.db` are intentionally `.gitignore`d. When deploying from a clean git checkout (cloud VM, Kubernetes, or CI/CD runner), mount or copy the trained `models/` directory into `/app/models` inside the backend container (whereas local builds copy your workspace `models/` via `COPY models /app/models` in `Dockerfile`), and ensure `onnxruntime` is installed alongside `requirements-backend.txt` if enabling ONNX FP32 acceleration. Model output, requires radiologist review.
 
 ---
 
@@ -279,7 +284,7 @@ For comprehensive model documentation adhering to Mitchell et al. (2019), see [M
 | Grad-CAM++ Saliency Maps & Analysis | **Done** | `results/error_analysis/`, `results/gradcam_correct/` (16 correct overlays) |
 | Streamlit Clinical Dashboard | **Done** | `app/app.py`, `app/engine.py` (Streamlit interactive UI) |
 | FastAPI REST Inference Service | **Done** | `app/backend/main.py`, `app/backend/audit_db.py`, `tests/test_backend.py` (V3 ONNX FP32 + calibration + SQLite audit) |
-| Modern React/Vite MD3 Frontend | **Done** | `app/frontend/` (ONNX runtime switch, calibrated risk badges, clinician feedback & print report, V3 benchmarks) |
+| PACS Radiology Workstation Frontend | **Done** | `app/frontend/`, [results/v3/ui_pacs_workstation_v3.png](results/v3/ui_pacs_workstation_v3.png) (Dark/Daylight PACS UI, interactive Grad-CAM++, batch triage, V3 benchmarks) |
 | Docker Containerization | **Done** | `Dockerfile`, `docker-compose.yml`, `requirements-backend.txt` |
 | CI/CD Pipeline Automation | **Done** | `.github/workflows/ci.yml` (Lint, compile, pytest, Docker dry-run) |
 | Model Reporting Standardization | **Done** | `MODEL_CARD.md` (Following Mitchell et al. 2019 guidelines) |
